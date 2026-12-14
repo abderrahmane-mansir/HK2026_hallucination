@@ -7,7 +7,7 @@
 # Vous pouvez ajouter des services (workers...) ; gardez les labels hk2026.role et les limites.
 # Budget total imposé par le jury : 4 vCPU, 6 Gio de RAM (exporteurs compris).
 
-name: hk2026-hallucination
+name: hk2026-hallucination-veritas
 
 x-hk-env: &hk-env
   HK_TEAM_SLUG: "hallucination"
@@ -50,12 +50,14 @@ x-minio: &minio
 services:
   api:
     build: *python-build
-    image: hk2026-hallucination/api:local
+    image: hk2026-hallucination-veritas/api:local
     labels:
       hk2026.role: gateway
     ports:
       - "${HK_PUBLIC_PORT:-19443}:8080"
-    environment: *hk-env
+    environment:
+      <<: *hk-env
+      HK_GRAFANA_PORT: ${HK_GRAFANA_PORT:-19300}
     depends_on:
       hot: {condition: service_healthy}
       storage-init: {condition: service_completed_successfully}
@@ -68,11 +70,25 @@ services:
       retries: 24
     deploy:
       resources:
-        limits: {cpus: "1.5", memory: 1536M}
+        limits: {cpus: "0.95", memory: 1024M}
+
+  worker:              # copies vers N1/N2/N3, vérification d'intégrité et réparation
+    build: *python-build
+    image: hk2026-hallucination-veritas/api:local
+    command: ["python", "-m", "app.worker"]
+    environment: *hk-env
+    depends_on:
+      hot: {condition: service_healthy}
+      storage-init: {condition: service_completed_successfully}
+    networks: [data]
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: {cpus: "0.35", memory: 512M}
 
   storage-init:
     build: *python-build
-    image: hk2026-hallucination/api:local
+    image: hk2026-hallucination-veritas/api:local
     command: ["python", "-m", "app.init_storage"]
     environment: *hk-env
     depends_on: [warm-n1, cold-n2, cold-n3]
@@ -83,6 +99,7 @@ services:
     image: ${HK_IMAGE_TIMESCALE:-hk2026/timescaledb:2.18.2-pg16}
     labels:
       hk2026.role: hot
+    command: ["postgres", "-c", "shared_buffers=512MB", "-c", "wal_buffers=16MB", "-c", "wal_level=minimal", "-c", "max_wal_senders=0", "-c", "jit=off", "-c", "wal_compression=lz4", "-c", "max_wal_size=4GB", "-c", "checkpoint_timeout=15min"]
     environment:
       POSTGRES_DB: ${HK_DB_NAME:-hk2026}
       POSTGRES_USER: ${HK_DB_USER:-hk2026}
@@ -102,25 +119,34 @@ services:
       retries: 90
     deploy:
       resources:
-        limits: {cpus: "1.0", memory: 1536M}
+        limits: {cpus: "1.1", memory: 1536M}
 
   warm-n1:
     <<: *minio
     labels:
       hk2026.role: warm-n1
     volumes: [n1-data:/data]
+    deploy:
+      resources:
+        limits: {cpus: "0.35", memory: 384M}
 
   cold-n2:
     <<: *minio
     labels:
       hk2026.role: cold-n2
     volumes: [n2-data:/data]
+    deploy:               # budget total inchangé (4 vCPU) : pris à prometheus et grafana
+      resources:
+        limits: {cpus: "0.35", memory: 384M}
 
   cold-n3:
     <<: *minio
     labels:
       hk2026.role: cold-n3
     volumes: [n3-data:/data]
+    deploy:               # budget total inchangé (4 vCPU) : pris à prometheus et grafana
+      resources:
+        limits: {cpus: "0.35", memory: 384M}
 
   prometheus:
     image: ${HK_IMAGE_PROMETHEUS:-hk2026/prometheus:v3.5.0}
@@ -135,7 +161,7 @@ services:
     restart: unless-stopped
     deploy:
       resources:
-        limits: {cpus: "0.25", memory: 512M}
+        limits: {cpus: "0.15", memory: 512M}
 
   # --- exporteurs pour les tableaux de bord (fournis, ne pas retirer) -------------------
   cadvisor:            # CPU, mémoire, réseau, redémarrages de chaque conteneur
@@ -240,7 +266,7 @@ services:
     restart: unless-stopped
     deploy:
       resources:
-        limits: {cpus: "0.25", memory: 384M}
+        limits: {cpus: "0.15", memory: 384M}
 
 networks:
   application: {}

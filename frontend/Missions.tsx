@@ -38,9 +38,9 @@ async function fetchData(
     body: body ? JSON.stringify(body) : undefined,
     cache: "no-store",
     redirect: "error",
-    signal: AbortSignal.timeout(12000),
+    signal: AbortSignal.timeout(path === "/integrity/verify" ? 26000 : 12000),
   });
-  if (res.status !== expected)
+  if (res.status !== expected && !(path === "/integrity/verify" && res.status === 202))
     throw Error(
       "HTTP " + res.status + " · " + path.split(/[?]/)[0].split("/")[1],
     );
@@ -70,7 +70,7 @@ async function send(lesson: number) {
   const receipt = await fetchData("/ingest/batch", {}, batch, 202);
   if (
     receipt.batch_id !== batch.batch_id ||
-    receipt.accepted !== batch.logs.length
+    receipt.events !== batch.logs.length
   )
     throw Error("Unexpected ingestion receipt");
   return {
@@ -78,7 +78,7 @@ async function send(lesson: number) {
     log: batch.logs[0].log_id,
     subject: batch.logs[0].subject_id,
     ms: performance.now() - start,
-    n: receipt.accepted,
+    n: receipt.events,
   };
 }
 
@@ -147,7 +147,7 @@ export default function Missions({
         );
         const masked =
           evidence.log?.decrypted === false &&
-          evidence.log.content.includes("[SECRET:");
+          evidence.log.content.includes("[SECRET-");
         line(
           "Masked search",
           masked ? "Marker returned" : "Check masking",
@@ -190,22 +190,16 @@ export default function Missions({
           );
         }
       } else if (lesson === 4) {
-        const info =
-          mode === "scan"
-            ? await fetchData(
-                "/integrity/verify",
-                { Authorization: "Bearer " + fields?.get("token") },
-                {},
-              )
-            : await fetchData("/integrity/status");
-        if (mode === "scan")
-          line(
-            "Manual scan",
-            info.checked + " checked · " + info.unavailable + " unavailable",
-            info.checked > 0 ? info.unavailable === 0 : undefined,
-          );
-        const age = info.last_verification
-          ? Math.max(0, Date.now() / 1000 - info.last_verification)
+        if (mode === "scan") {
+          const scan = await fetchData("/integrity/verify",
+            { Authorization: "Bearer " + fields?.get("token") }, {});
+          line("Manual scan", scan.status === "scheduled" ? "Scheduled" :
+            scan.objects_verified + " checked · " + scan.corrupt + " corrupt",
+            scan.status === "scheduled" ? undefined : scan.corrupt === 0);
+        }
+        const info = await fetchData("/integrity/status");
+        const age = info.last_verification_at
+          ? Math.max(0, (Date.now() - Date.parse(info.last_verification_at)) / 1000)
           : undefined;
         line(
           "Last archive check",
@@ -216,16 +210,12 @@ export default function Missions({
         );
         line(
           "Open incidents",
-          String(info.open_incidents),
-          info.open_incidents === 0,
+          String(info.incidents_open),
+          info.incidents_open === 0,
         );
-        line("Closed incidents", String(info.closed_incidents));
-        line(
-          "Earlier batches without archives",
-          String(info.legacy_unarchived),
-        );
+        line("Closed incidents", String(info.restorations_total));
         for (const chain of ["custody", "audit"]) {
-          const ok = info.chains?.[chain];
+          const ok = info.last_pass?.[chain + "_chain_valid"];
           line(
             chain + " chain · backend",
             ok === true ? "Valid" : ok === false ? "Invalid" : "Unknown",
@@ -283,8 +273,8 @@ export default function Missions({
             );
             line(
               "Erasure receipt",
-              receipt.changed ? "Key destroyed" : "Already erased",
-              receipt.erased === true,
+              receipt.status === "erased" ? "Key destroyed" : "Already erased",
+              ["erased", "already_erased"].includes(receipt.status),
             );
             const status = await fetchData("/privacy/status/" + sample.subject);
             const after = await fetchData(path, {

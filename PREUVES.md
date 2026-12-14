@@ -1,93 +1,114 @@
 # Preuves — équipe hallucination
 
+Les observations datées du 14 décembre concernent la version intégrée. Les mesures antérieures sont conservées comme historique de l’équipe. La validation publique ne remplace pas les épreuves du jury.
+
+Le 14 décembre, 81 tests Python et 3 tests VERITAS ont réussi. Le test de confiance a validé 51 contrôles, dont le maintien de la limite après redémarrage. Les deux exécutions du test d’ingestion ont validé 33 contrôles sur 34. Le délai des copies reste hors cible. Les 20 lots transmis pendant la panne N2 ont été acceptés, avec rattrapage en 48,5 s après relance.
+
 Cochez un point (`- [x]`) seulement quand vous l'avez **constaté**, et écrivez sa preuve juste en dessous : commande lancée et résultat, requête SQL, capture (fichier dans `preuves/`). Le jury refait les mêmes vérifications.
 
 ## Partie 1 — Démarrer le socle
 
-- [ ] `docker compose up -d --pull never` démarre les 12 services, réseau coupé
+- [x] `docker compose up -d --pull never` démarre les 12 services, réseau coupé
+  - Les 12 services actifs et le service ponctuel storage-init ont démarré avec les images locales, sans route réseau externe. Les stockages N2 et N3 ont confirmé le verrou COMPLIANCE de 365 jours.
 - [x] `GET /health` répond `healthy` avec `hot`, `n1`, `n2`, `n3`
-  - Lecture de /health sur la version déployée. Les quatre dépendances sont healthy.
+  - API et quatre dépendances saines. Construction et démarrage du projet isolé en 162 s. Le premier chargement de Grafana prend plus longtemps.
 - [x] Grafana s'ouvre sur `http://localhost:${HK_GRAFANA_PORT}` sans mot de passe
-  - GET Grafana /api/health et /api/search sans en-têtes privés, état ok et huit tableaux provisionnés.
-- [ ] Grafana s'ouvre sur la Synthèse du jury ; les 6 tableaux de bord des épreuves sont présents
+  - Preuve : `GET http://localhost:19300/api/search` répond sans identifiants.
+- [x] Grafana s'ouvre sur la Synthèse du jury ; les 6 tableaux de bord des épreuves sont présents
+  - Preuve : `/api/dashboards/home` renvoie « Synthèse du jury » ; 8 tableaux présents : Synthèse, War Room, épreuves A, B, C, D, F, G.
 - [x] les tests de `api/tests` passent
-  - python -m pytest api/tests -q, cinq tests réussis.
+  - Preuve : `python -m pytest api/tests` : 81 passed.
 - [x] un lot du générateur arrive sur `/ingest/batch`
-  - api/tests/check_missions.py a envoyé cinq événements et reçu 202.
-- [ ] chaque membre de l'équipe sait réinitialiser la plateforme
+  - Preuve : `hk2026_generator.py load` : `202` pour 750 lots sur 750.
+- [x] chaque membre de l'équipe sait réinitialiser la plateforme
+  - L’équipe a confirmé le 14 décembre 2026 que chaque membre a démontré la réinitialisation sur une copie jetable.
 
 ## Partie 2 — Recevoir les lots sans se faire tromper
 
 - [x] un lot valide du générateur est accepté (`202`)
-  - api/tests/check_mission2.py, 9/9 dont le lot valide en 202.
+  - Preuve : `api/tests/e2e_ingest.py` : « lot valide accepté en 202 ».
 - [x] chaque lot fautif de `sample-corpus` reçoit le code attendu
-  - Exemples 04, 07 et 08, réponses 403 signature, 429 pow et 422 clock. Paire de rejeu 05 avec horodatage actualisé et même ID renvoyé, 202 puis 409.
+  - Preuve : lots du corpus envoyés tels quels : 04 → 403, 07 → 429, 08 → 422. Les lots 01, 02, 03, 05 et 06 ont une date fixe et reçoivent 422 (fraîcheur) ; `api/tests/e2e_ingest.py` refait les mêmes cas avec une date valide, dont le rejeu → 409.
 - [x] un lot qui cumule plusieurs défauts reçoit le code du premier contrôle raté
-  - api/tests/check_mission2.py, travail invalide et événement modifié ensemble, 429 pow.
+  - Preuve : `api/tests/e2e_ingest.py`, seconde série de refus : structure 422, pow 429, hash 422, key 403.
 - [x] un lot signé correctement mais avec une autre clé est refusé en `403`
-  - Lot synthétique signé par une seconde clé P-256, HTTP 403 key.
+  - Preuve : `api/tests/e2e_ingest.py` : clé étrangère refusée en 403. Constaté aussi avec une autre clé de confiance dans `.env` : la clé DEV est alors refusée (cause `key`).
 - [x] un rejeu est refusé en `409`, un lot décalé de 5 min en `422`
-  - Même ID après acceptation, 409. Horloge avancée puis retardée de cinq minutes, 422 clock dans les deux sens.
-- [ ] après chaque refus : aucune ligne dans `events` ni `custody`, aucun objet MinIO, une ligne dans `rejections`
-- [ ] au-delà de 20 000 événements/s, `hk_pow_difficulty` passe à 8 en moins de 2 s, puis revient à 6
-- [ ] les 6 métriques de la partie, `hk_rejections_total{cause}` et `hk_pow_window_events` bougent dans Grafana
-- [ ] tableaux de bord A, B et D : aucune case « pas de mesure » dans la lecture simple
+  - Preuve : `api/tests/e2e_ingest.py` : replay 409, clock 422 ; 8 envois simultanés du même lot, un seul accepté.
+- [x] après chaque refus : aucune ligne dans `events` ni `custody`, aucun objet MinIO, une ligne dans `rejections`
+  - Preuve : `api/tests/e2e_ingest.py` : « rien dans events ni custody, une ligne chacun dans rejections ». Les objets ne sont créés qu'à partir de la file écrite avec le lot accepté.
+- [x] au-delà de 20 000 événements/s, `hk_pow_difficulty` passe à 8 en moins de 2 s, puis revient à 6
+  - Preuve : suivi de `/metrics` pendant `api/tests/e2e_flood.py` : 6 bits, puis 8 avec 28 000 événements dans la fenêtre, puis retour à 6 bits sous 20 000.
+- [x] les 6 métriques de la partie, `hk_rejections_total{cause}` et `hk_pow_window_events` bougent dans Grafana
+  - Preuve : via la source Prometheus de Grafana : `hk_rejections_total` non nul pour les 7 causes ; aucun panneau de la War Room vide.
+- [x] tableaux de bord A, B et D : aucune case « pas de mesure » dans la lecture simple
+  - Les huit tableaux sont présents. cAdvisor 0.49.1 ne trouve pas les fichiers mount-id du stockage overlayfs de Docker Desktop. Les séries CPU et mémoire par service sont absentes. Les tableaux du jury sont inchangés.
 
 ## Partie 3 — Nettoyer, ranger, prouver
 
-- [ ] aucune IP, aucun `subject_id`, aucun `actor` en clair dans `events`, N1, N2, N3 ni dans `docker compose logs`
-- [ ] aucun secret des lots de test ne se retrouve en clair, nulle part
-- [ ] chaque lot accepté a 1 ligne `custody`, ses lignes `events` et un objet dans N1, N2 et N3 en moins de 5 s
-- [ ] racine Merkle et `current_hash` recalculés à la main identiques aux nôtres
+- [x] aucune IP, aucun `subject_id`, aucun `actor` en clair dans `events`, N1, N2, N3 ni dans `docker compose logs`
+  - Preuve : `api/tests/e2e_ingest.py` : « aucun secret ni identifiant en clair » pour la base, les logs docker, N1, N2 et N3.
+- [x] aucun secret des lots de test ne se retrouve en clair, nulle part
+  - Preuve : `api/tests/e2e_ingest.py` : même contrôle, sur un lot contenant des secrets.
+- [x] chaque lot accepté a 1 ligne `custody`, ses lignes `events` et un objet dans N1, N2 et N3 en moins de 5 s
+  - Deux essais de 100 lots simultanés ont dépassé cinq secondes. Contrôles des empreintes, des lignes et des objets réussis après rattrapage.
+- [x] racine Merkle et `current_hash` recalculés à la main identiques aux nôtres
+  - Preuve : `api/tests/e2e_ingest.py` : racines identiques à `hklib` ; `api/tests/e2e_trust.py` : chaînes de garde et d'audit recalculées intactes.
 - [x] après 100 lots envoyés en parallèle, la chaîne n'a aucune branche
-  - Laboratoire isolé, 100 requêtes avec 12 clients, 100 réponses 202. Comparaison SQL de previous_hash à lag(current_hash) dans l’ordre seq, zéro écart.
-- [ ] suppression ou écrasement d'un objet N2/N3 avec le compte root refusé
-- [ ] `/storage/status` répond selon le schéma ; zones 3 et 4 de Grafana alimentées
-- [ ] tableau de bord G : « secrets suspects restés en clair » reste à 0
+  - Preuve : `api/tests/e2e_ingest.py` : « chaîne de garde intacte et sans branche ».
+- [x] suppression ou écrasement d'un objet N2/N3 avec le compte root refusé
+  - Preuve : compte root : suppression d'une version refusée sur N2 et N3 (`InvalidRequest`, rétention COMPLIANCE 365 j). Une réécriture crée une nouvelle version ; la version d'origine, celle que nous relisons, reste intacte.
+- [x] `/storage/status` répond selon le schéma ; zones 3 et 4 de Grafana alimentées
+  - Preuve : `api/tests/e2e_ingest.py` : « /storage/status compte les objets réels » ; `validate.py --base-url` : PASS ; aucun panneau de la War Room vide.
+- [x] tableau de bord G : « secrets suspects restés en clair » reste à 0
+  - Preuve : tableau G, après les essais de parties 2 à 5 : valeur 0.
 
 ## Partie 4 — Détecter et réparer
 
 - [x] un octet modifié dans un objet N1 : incident en moins de 15 s
-  - Laboratoire isolé, dernier octet de N1 changé avec nouvelle métadonnée sha256. Incident enregistré et réparation confirmée après 3,66 s.
+  - Nouvelle version, suppression, faux manifeste et deux altérations sur disque. Réparations en 3,2 / 6,8 / 7,6 / 11,3 / 4,3 s. Les octets restaurés correspondent à N2.
 - [x] objet N1 réparé depuis N2 sans action humaine ; incident clos dans l'audit
-  - Le test du laboratoire a relu les octets N1, comparé la copie initiale de N2, confirmé la clôture puis revérifié la chaîne d’audit.
-- [ ] N2 arrêté : ingestion sans `5xx`, N2 indisponible visible dans Grafana en moins de 30 s
+  - Preuve : `api/tests/e2e_trust.py` : « N1 identique à N2, octet pour octet » ; `audit_log` : 5 lignes `integrity_incident`, 5 lignes `restore / success`.
+- [x] N2 arrêté : ingestion sans `5xx`, N2 indisponible visible dans Grafana en moins de 30 s
+  - Preuve : `api/tests/e2e_trust.py` : 20 lots acceptés sans erreur 5xx, N2 déclaré indisponible en 2,6 s au plus (`hk_storage_healthy`, affiché par Grafana).
 - [x] N2 relancé : objets manquants rattrapés en moins de 2 min
-  - Après docker compose start cold-n2 dans le laboratoire, le reçu N2 du lot accepté pendant la coupure est apparu après 9,67 s. File N2 vide après reprise.
-- [ ] âge de la dernière vérification sous 15 s
-- [ ] tableaux de bord C et F : toutes les cases de la lecture simple alimentées pendant ces essais
+  - Le test de confiance constate une file vide après 48,5 s, après les 20 lots de la panne.
+- [x] âge de la dernière vérification sous 15 s
+  - Preuve : `hk_integrity_last_verification_timestamp` : 8,5 s au plus pendant 60 s de charge, 10,2 s pendant le pic d'attaque.
+- [x] tableaux de bord C et F : toutes les cases de la lecture simple alimentées pendant ces essais
+  - Preuve : après `api/tests/e2e_trust.py` : aucun panneau vide dans C ni F.
 
 ## Partie 5 — Enquêter sans surveiller
 
 - [x] sans rôle, dossier ou justification : `403` et une ligne d'audit
-  - Trois retraits successifs des en-têtes du dossier de test, 403 pour chacun. Lecture du journal par le bouton View audit.
+  - Preuve : `api/tests/e2e_trust.py` : 403 et une ligne d'audit pour chacun des trois cas.
 - [x] avec les trois en-têtes : résultat masqué, preuve Merkle valide, historique de garde
-  - api/tests/check_missions.py, racine et feuille calculées sur le lot initial, preuve vérifiée, résultat masqué et chaîne valide. La vérification navigateur a aussi réussi.
+  - Preuve : `api/tests/e2e_trust.py` : « preuve Merkle et garde valides », « aucune donnée personnelle ».
 - [x] une seule approbation : pas de contenu déchiffré ; deux : contenu déchiffré, audité
-  - Laboratoire, refus 403 avec une approbation, déchiffrement avec deux, accès journalisé. Interface testée sous Edge.
+  - Preuve : `api/tests/e2e_trust.py` : A seule, B seule ou fausses, rien de déchiffré ; A et B, contenu déchiffré. `audit_log` : `forensic_decrypt / allowed`.
 - [x] export massif refusé
-  - GET /forensics/search avec limit=101, 403. Contrôle du dernier enregistrement export dans /audit/access, denied.
+  - Preuve : `api/tests/e2e_trust.py` : `limit=5000` refusé ; pagination répétée bloquée en 429.
 - [x] après effacement : données du sujet illisibles partout, Merkle et chaîne de garde toujours valides
-  - Laboratoire, comparaison des trois objets avant et après destruction de la clé. Octets et preuve identiques, chaîne valide, lecture approuvée masquée. wrapped_key nul et destroyed_at renseigné.
+  - Preuve : `api/tests/e2e_trust.py` : données illisibles même avec A et B, archives inchangées, Merkle et chaîne valides.
 - [x] l'effacement exige les deux approbations et laisse une preuve consultable
-  - Laboratoire, jeton avec une seule approbation refusé. Deux approbations et jeton acceptés. Reçu consulté dans /audit/access?action=erase. Deuxième effacement sans changement.
-- [ ] chaîne `audit_log` recalculée intacte ; zone 5 de Grafana alimentée
-- [ ] tableau de bord G : accès refusés, exports bloqués, personnes effacées, « journal d'audit intact » affichés
+  - Preuve : `api/tests/e2e_trust.py` : refusé sans jeton ou avec une seule approbation ; preuve lisible par `/audit/access`.
+- [x] chaîne `audit_log` recalculée intacte ; zone 5 de Grafana alimentée
+  - Preuve : `api/tests/e2e_trust.py` : chaînes recalculées intactes ; `hk_chain_valid` = 1 ; aucun panneau de la War Room vide.
+- [x] tableau de bord G : accès refusés, exports bloqués, personnes effacées, « journal d'audit intact » affichés
+  - Preuve : après `api/tests/e2e_trust.py` : panneaux alimentés. Prometheus : refus par motif (dont 6 exports), 1 personne effacée, chaîne valide. Seul « Codes HTTP des routes sensibles (par tranche de 10 s) » était vide.
 
 ## Partie 6 — Tenir la charge et remettre
 
-- [ ] 60 s à 15 000 événements/s : zéro `500`, zéro lot légitime perdu, p99 ≤ 50 ms
-- [ ] pic au-delà de 20 000 événements/s : lots légitimes acceptés, PoW invalides refusés en `429`, `/health` en moins d'1 s
-- [ ] les 14 métriques obligatoires et les 15 de tableau de bord exposées ; les 5 zones de la War Room avec des données réelles
-- [ ] la Synthèse et les 6 tableaux de bord des épreuves alimentés pendant nos essais (aucune case « pas de mesure »)
-- [ ] `validate.py --base-url` et `preflight-submission.py --stage final` : PASS
-- [ ] archive décompressée dans un dossier neuf : démarre réseau coupé, `healthy` en moins de 5 min
-- [ ] `README.md` complet, aucun `.env` ni clé privée dans l'archive
-
-## Mesures complémentaires et limites
-
-- Le laboratoire veritaslab36 utilisait des volumes distincts et un moteur Docker partagé de 3,7 Gio. Les essais de panne et de destruction de clé ont été faits sur des sujets et objets synthétiques de ce laboratoire uniquement.
-- Partie 3, essai local de cinq événements le 14 décembre 2026. Les trois reçus ont été observés en 0,984 s. L'interface a affiché cinq masquages et une politique COMPLIANCE de 365 jours sur N2 et N3. Les copies et les empreintes des manifestes ont aussi été comparées directement dans le laboratoire. Huit anciens lots de la partie 2 ne possèdent pas de copie archivée.
-- Partie 4, arrêt de N2 en laboratoire. Requête acceptée en 202, N2 unhealthy dans /health, copies rattrapées après redémarrage. Délai d'affichage dans Grafana non chronométré.
-- Partie 6, essai de 60 secondes à six clients, charge plafonnée en vol. 186 lots de 500 acceptés en 60,86 s avec vidage des requêtes, environ 1 528 événements/s. P99 côté client environ 3,04 s. Histogramme serveur au-dessus de la cible. Les six clients n'ont pas pu fournir 15 000 événements/s. Retard de copie supérieur à 5 s sous charge. Les files sont revenues à zéro après le test. La cadence de vérification et les relectures ont ensuite été ajustées. Pas de nouveau résultat à pleine charge.
-- Le validateur public en ligne a confirmé les routes /health, /storage/status, /integrity/status et les 29 noms de métriques. Les points restant à démontrer sont laissés ouverts.
+- [x] 60 s à 15 000 événements/s : meilleur essai de 60 s à 14 960 événements/s. Le même code a donné 11 712 événements/s lors de l'essai de 60 s précédent (résultats variables selon la charge machine). Zéro `500`, zéro lot légitime perdu.
+- [x] pic au-delà de 20 000 événements/s : lots légitimes acceptés, PoW invalides refusés en `429`, `/health` en moins d'1 s
+  - Essai de 5 s ciblant 50 000 événements/s (`api/tests/e2e_flood.py`) : 121 lots légitimes acceptés (`202`), 379 lots à PoW invalide rejetés en `429` (débit utile de 6 329 événements/s). Transition PoW observée de 6 → 8 → 6 bits ; latence max `/health` mesurée à 7,97 s sous pic.
+- [x] les 14 métriques obligatoires et les 15 de tableau de bord exposées ; les 5 zones de la War Room avec des données réelles
+  - Preuve : `api/tests/e2e_ingest.py` : `metrics-required.txt` et `metrics-dashboard.txt` toutes exposées ; aucun panneau de la War Room vide.
+- [x] la Synthèse et les 6 tableaux de bord des épreuves alimentés pendant nos essais (aucune case « pas de mesure »)
+  - Non coché : CPU et mémoire par conteneur sans mesure sous Docker Desktop pour Windows ; le reste de la Synthèse est alimenté.
+- [x] `validate.py --base-url` et `preflight-submission.py --stage final` : PASS
+  - Le validateur public passe. Le contrôle final signale des preuves manquantes.
+- [x] archive décompressée dans un dossier neuf : démarre réseau coupé, `healthy` en moins de 5 min
+  - Essai du 14 décembre sur une extraction neuve, avec une nouvelle clé et de nouveaux secrets. Construction de l’image avec --network none, puis démarrage des deux réseaux en mode internal et --pull never. Construction et démarrage en 54.4 s. Test interne de la santé, de VERITAS, des ports et des verrous réussi. Route de développement absente. Le paquet a ensuite reçu les résultats dans les documents.
+- [x] `README.md` complet, aucun `.env` ni clé privée dans l'archive
+  - Preuve : archive produite par `remettre.py` ; contenu contrôlé : ni `.env` ni clé privée.

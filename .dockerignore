@@ -10,3 +10,6 @@ evidence/
 docs/
 tests/
 *.log
+
+frontend/
+**/node_modules/

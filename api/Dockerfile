@@ -14,7 +14,6 @@ COPY vendor/wheels/ /wheels/
 COPY api/requirements.txt /srv/requirements.txt
 RUN pip install --no-cache-dir --no-index --find-links /wheels -r /srv/requirements.txt
 
-COPY db/migrations/002_archive.sql /srv/002_archive.sql
 COPY api/app/ /srv/app/
 RUN useradd --system --uid 10001 --no-create-home hk
 USER hk

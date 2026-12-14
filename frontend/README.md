@@ -1,10 +1,10 @@
 # VERITAS · Trust Infrastructure Operations Center
 
-Open http://127.0.0.1:19443/ui/ after starting the team Compose project. Use the configured API port if it differs. The Grafana shortcut assumes the local default port 19300. VERITAS does not query Grafana.
+Open http://127.0.0.1:19443/ui/ after starting the team Compose project. Use the configured API port if it differs. The Grafana shortcut reads the published port from /ui-config. VERITAS does not query Grafana.
 
 ## What changed
 
-The sole backend addition in api/app/main.py imports Path and StaticFiles and mounts adjacent ui/ at /ui. FastAPI serves files from the existing API image. Hash links keep navigation inside the browser. There is no catch-all, API replacement, extra container, public port or frontend dependency at runtime. The existing Dockerfile copies api/app including compiled assets. Submit api/app/ui with the project.
+The static file setup in api/app/main.py imports Path and StaticFiles and mounts adjacent ui/ at /ui. FastAPI serves files from the existing API image. Hash links keep navigation inside the browser. There is no catch-all, API replacement, extra container, public port or frontend dependency at runtime. The existing Dockerfile copies api/app including compiled assets. Submit api/app/ui with the project.
 
 ## Development only
 
@@ -23,7 +23,7 @@ The Merkle test reads the neighboring organizer kit. Set HK_MERKLE_VECTOR to its
 - Poll /health, /metrics, /storage/status and /integrity/status concurrently. The header timestamps the last usable health and metrics pair. A 503 can still describe an unhealthy gateway. Optional route failures are shown separately. Health covers reachability only. Lock policies are requirements until a runtime source reports them.
 - Counters can start at zero before their handlers exist. An idle counter is no evidence of a working control. Rates use deltas divided by elapsed time. The graph shows up to 15 minutes in this tab, with gaps for resets and missed scrapes. Histogram percentiles are interpolated from cumulative buckets. An empty histogram has no percentile.
 - The live API exposes storage, integrity, access, search and erasure routes. The generator overlay enables the practice buttons on loopback. Protected actions read credentials only from the submitted password fields. They never persist them. Use trusted local browsers only.
-- Storage health and inventory are separate. Object totals come from a background listing or recent delivery receipts. The /storage/status response identifies the source. Verification rereads recent and rotating older objects. Health alone does not prove integrity.
+- Storage health and inventory are separate. Object totals come from cached MinIO listings. Retention comes from the configured bucket lock policy. Verification rereads recent and rotating older objects. Health alone does not prove integrity.
 - The Evidence Explorer sends an explicit investigator query to /forensics/search. Use only a UUID, HMAC pseudonym or hash. Roles are enforced by the backend. The regular search requests masked results. The UI omits log content and retains no browser storage. Browser verification hashes ordered byte pairs, never a reconstructed log. This only checks membership against the supplied root.
 - React and React DOM (MIT), Lucide React (ISC and MIT) and bundled scheduler notices are included in api/app/ui/licenses.txt. TypeScript and esbuild are development tools. OpenAI Codex assisted with the frontend and tests.
 

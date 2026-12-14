@@ -715,7 +715,14 @@ function App() {
             ? "Paused"
             : "Connected";
   const grafana = new URL(location.origin);
-  grafana.port = "19300";
+  const [grafanaPort, setGrafanaPort] = useState("");
+  useEffect(() => {
+    fetch("/ui-config").then(r => r.json()).then(({grafana_port}) => {
+      if (Number.isInteger(grafana_port) && grafana_port > 0 && grafana_port < 65536)
+        setGrafanaPort(String(grafana_port));
+    }).catch(() => setGrafanaPort(""));
+  }, []);
+  grafana.port = grafanaPort;
   return (
     <div
       className={"shell " + (fold ? "fold " : "") + (mobile ? "mobile" : "")}
@@ -771,7 +778,7 @@ function App() {
         </nav>
         <div className="sidebottom">
           <a
-            href={grafana.href}
+            href={grafanaPort ? grafana.href : undefined}
             target="_blank"
             rel="noreferrer"
             title="Grafana"
@@ -1205,7 +1212,7 @@ function App() {
                     list={[
                       ["Custody chain", chain("custody")],
                       ["Audit chain", chain("audit")],
-                      ["Closed incidents", fmt(detail?.closed_incidents)],
+                      ["Closed incidents", fmt(detail?.restorations_total)],
                       ["Detection objective", "< 15 s"],
                       ["N2 catch-up objective", "< 2 min"],
                     ]}

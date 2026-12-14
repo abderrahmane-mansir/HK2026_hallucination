@@ -9,3 +9,5 @@ tmp/
 *.log
 PUBLIC_VALIDATION_REPORT.json
 
+
+node_modules/

@@ -164,12 +164,12 @@ export default function Mission2({
         ];
         const accepted =
           (response.status === 202 || response.status === 200) &&
-          data?.accepted === 3 &&
+          data?.events === 3 &&
           data?.batch_id === batch.batch_id;
         const reason = accepted
           ? "accepted"
-          : allowed.includes(data?.detail)
-            ? data.detail
+          : allowed.includes(data?.cause)
+            ? data.cause
             : "unexpected reply";
         const pass =
           t.code === 202
