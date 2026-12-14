@@ -1,0 +1,52 @@
+.practice-nav {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+  padding: 12px;
+}
+.practice-nav a {
+  display: grid;
+  justify-content: start;
+  padding: 10px;
+  gap: 5px;
+  border: 1px solid #274458;
+  border-radius: 7px;
+  font-size: 13px;
+}
+.practice-nav span {
+  color: var(--cyan);
+  font:
+    12px Consolas,
+    monospace;
+}
+.practice-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+.practice-form .amber {
+  flex-basis: 100%;
+}
+.practice-form input[type="checkbox"] {
+  display: inline;
+  width: auto;
+  height: auto;
+  margin-right: 9px;
+}
+.observation {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 800px) {
+  .practice-nav {
+    grid-template-columns: 1fr 1fr;
+  }
+  .observation {
+    max-width: 100%;
+    font-size: 12px;
+  }
+}

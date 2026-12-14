@@ -1,24 +1,7 @@
-"""API HK 2026 : point de départ fourni par l'organisation.
-
-Ce qui MARCHE déjà :
-  - lecture des variables d'environnement du jury (classe Settings) ;
-  - connexion à TimescaleDB (pool asynchrone `app.state.db`) ;
-  - connexion aux trois MinIO (`app.state.minio["n1" | "n2" | "n3"]`, bucket `logs` déjà créé) ;
-  - déclaration des 14 métriques obligatoires et des métriques de tableau de bord (module `metrics`) ;
-  - GET /health et GET /metrics ;
-  - mise à jour de hk_storage_healthy toutes les 5 s ;
-  - métriques alimentées automatiquement : requêtes HTTP par route et code (hk_http_*),
-    hk_build_info, et toutes les 10 s depuis la base : hk_custody_chain_length,
-    hk_privacy_subjects, hk_integrity_incidents_open.
-
-Ce qui reste à coder par l'équipe : toutes les routes qui répondent 501 (voir SUJET.md, partie
-indiquée dans chaque route) et l'alimentation des métriques marquées « À ALIMENTER ».
-Vous pouvez réorganiser ce fichier comme vous voulez, sans renommer les métriques.
-Les calculs communs (signature, PoW, Merkle, chaîne de garde, pseudonyme) sont dans `app/hklib.py`.
-"""
-
+"""HalluciNation gateway, ingestion, storage, verification and access controls."""
 from __future__ import annotations
 
+from pathlib import Path
 import asyncio
 import os
 import time
@@ -27,10 +10,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, Request
+from fastapi.staticfiles import StaticFiles
 from fastapi.responses import JSONResponse, Response
 from minio import Minio
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from psycopg_pool import AsyncConnectionPool
+import urllib3
+from . import ingestion, hklib, access, archive, vault
 
 BUCKET = "logs"
 NODES = ("n1", "n2", "n3")
@@ -192,18 +178,40 @@ async def db_watch(app: FastAPI) -> None:
 async def lifespan(app: FastAPI):
     settings = Settings()
     app.state.settings = settings
+    if not settings.hmac_key or hklib.key_fingerprint(settings.generator_public_key_b64) != settings.generator_key_fingerprint:
+        raise ValueError("Invalid ingestion configuration")
+    app.state.trusted_key = hklib.load_public_key(settings.generator_public_key_b64)
+    app.state.window = ingestion.Window()
     app.state.db = AsyncConnectionPool(settings.db_dsn, min_size=2, max_size=10, open=False)
     await app.state.db.open(wait=False)
+    state = app.state
+    state.metrics = metrics
+    state.wrapping = vault.master(settings)
+    state.wake = {n: asyncio.Event() for n in NODES}
+    state.lag, state.inventory, state.validity = {}, {}, {}
+    state.verify_lock = asyncio.Lock()
+    state.last_scan = None
+    async with state.db.connection() as db:
+        await db.execute(Path("/srv/002_archive.sql").read_text(encoding="utf8"))
     app.state.minio = {
-        node: Minio(MINIO_HOSTS[node], access_key=settings.minio_user, secret_key=settings.minio_password, secure=False)
+        node: Minio(MINIO_HOSTS[node], access_key=settings.minio_user, secret_key=settings.minio_password, secure=False, region="us-east-1",
+                    http_client=urllib3.PoolManager(timeout=urllib3.Timeout(connect=.6,read=2), retries=False))
         for node in NODES
     }
     _init_label_sets()
-    watchers = [asyncio.create_task(storage_watch(app)), asyncio.create_task(db_watch(app))]
-    # À vous : démarrer ici vos tâches de fond (vérificateur d'intégrité, réplication...).
+    async def update_window():
+        while True:
+            app.state.window.publish(metrics)
+            await asyncio.sleep(0.2)
+
+    watchers = [asyncio.create_task(update_window()), asyncio.create_task(storage_watch(app)), asyncio.create_task(db_watch(app))]
+    watchers.extend(asyncio.create_task(archive.inventory_watch(state, n)) for n in NODES)
+    watchers.extend(asyncio.create_task(archive.replicate(state, n)) for n in NODES)
+    watchers.extend([asyncio.create_task(archive.backlog(state)), asyncio.create_task(archive.watch(state))])
     yield
     for watcher in watchers:
         watcher.cancel()
+    await asyncio.gather(*watchers, return_exceptions=True)
     await app.state.db.close()
 
 
@@ -247,45 +255,11 @@ async def prometheus_metrics():
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
-def todo(part: str) -> JSONResponse:
-    return JSONResponse({"detail": f"non codé ({part} de SUJET.md)"}, status_code=501)
-
-
 @app.post("/ingest/batch")
 async def ingest_batch(request: Request):
-    return todo("partie 2")
+    return await ingestion.receive(request, metrics)
 
 
-@app.get("/storage/status")
-async def storage_status():
-    return todo("partie 3")
-
-
-@app.get("/integrity/status")
-async def integrity_status():
-    return todo("partie 4")
-
-
-@app.post("/integrity/verify")
-async def integrity_verify():
-    return todo("partie 4")
-
-
-@app.get("/forensics/search")
-async def forensics_search():
-    return todo("partie 5")
-
-
-@app.post("/privacy/erase/{subject_id}")
-async def privacy_erase(subject_id: str):
-    return todo("partie 5")
-
-
-@app.get("/privacy/status/{subject_id}")
-async def privacy_status(subject_id: str):
-    return todo("partie 5")
-
-
-@app.get("/audit/access")
-async def audit_access():
-    return todo("partie 5")
+app.include_router(access.router)
+# Local VERITAS assets only. API routes and OpenAPI remain independent.
+app.mount("/ui", StaticFiles(directory=Path(__file__).with_name("ui"), html=True), name="veritas")

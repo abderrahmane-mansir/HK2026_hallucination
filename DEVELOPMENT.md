@@ -1,4 +1,4 @@
-﻿# HalluciNation · Local development on Windows
+# HalluciNation · Local development on Windows
 
 Open PowerShell in HK_2026_Dataverse_5.0. Keep the neighboring kit and hk-dev-tools folders in place. Only the team repository contains code to submit. Keep .env private. The local port variables bind to loopback for development.
 
@@ -46,11 +46,11 @@ $batch = Join-Path $env:TEMP 'hallucination-dev.json'
 & $py $gen send --file $batch --url http://127.0.0.1:19443/ingest/batch
 ```
 
-HTTP 501 is the baseline. Once ingestion and persistence are implemented expect 202, followed by 409 when sending the same batch again within 120 seconds.
+Expect 202, followed by 409 when sending the same batch again within 120 seconds.
 
 ## 4. Edit, test and rebuild
 
-Start at api/app/main.py, function ingest_batch. Read the two input schemas in the kit contracts folder. First write a failing test for an empty logs array, expecting 422 and exactly one minimal rejection. Add validation in the order specified in SUJET.md part 2. Reuse api/app/hklib.py. Put additional tests in api/tests. Keep production credentials and request contents out of logs.
+Start at api/app/ingestion.py for validation, vault.py for encryption, archive.py for replication and recovery, ledger.py for the audit chain and access.py for investigator access. Keep credentials out of logs.
 
 ```powershell
 & ..\hk-dev-tools\Scripts\python.exe -m pytest api/tests -q
@@ -59,7 +59,7 @@ docker compose up -d --no-deps --pull never api
 docker compose logs --tail 50 api
 ```
 
-The initial tests only cover cryptographic helpers. Re-run the generator against the live route after rebuilding. Save real results in PREUVES.md. New SQL migrations under db/migrations run on fresh database volumes only.
+The initial tests only cover cryptographic helpers. Re-run the generator against the live route after rebuilding. Save real results in PREUVES.md. Fresh volumes apply db/migrations in sequence. The gateway also applies the idempotent second migration at startup to upgrade existing Mission 2 volumes.
 
 ## 5. End your session
 
@@ -69,4 +69,3 @@ docker compose start
 ```
 
 These pause and resume existing containers. Use docker compose up -d --pull never to recreate missing services. Avoid the -v option on down because it deletes database and archive volumes.
-

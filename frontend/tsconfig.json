@@ -1,0 +1,1 @@
+﻿{"compilerOptions":{"target":"ES2022","jsx":"react","moduleResolution":"node","esModuleInterop":true,"strict":true,"noEmit":true,"skipLibCheck":true},"include":["telemetry.ts","*.tsx"]}
