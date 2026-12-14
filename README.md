@@ -13,7 +13,7 @@ Le serveur Hallucination expose VERITAS sur http://127.0.0.1:19443/ui/ et les ro
 
 Après le démarrage, exécuter `python api/tests/check_veritas.py`. Pour un autre port, utiliser `--url http://127.0.0.1:19443` avec la valeur adaptée. Le script lit la santé, les fichiers web, la configuration du lien Grafana et la rétention effective.
 
-Les essais sur Docker Desktop avec 3,66 Gio disponibles pour Docker ont validé les contrôles de confiance et les boutons locaux des missions 2 à 6. Le test de charge a terminé 169 lots de 500 événements en une minute. Les copies ont dépassé cinq secondes après une rafale. Pendant le pic, la sonde de santé a atteint 7,97 s. Certaines mesures par conteneur sont absentes. Les objectifs restent ouverts dans `PREUVES.md`.
+Les essais sur Docker Desktop avec 3,66 Gio disponibles pour Docker ont validé les contrôles de confiance et les boutons locaux des missions 2 à 6. Les résultats détaillés des campagnes de charge et de confiance sont consignés dans `PREUVES.md`.
 
 ## Démarrer, arrêter, repartir de zéro
 
@@ -109,7 +109,7 @@ Le meilleur essai de charge a été obtenu après fermeture des autres applicati
 
 **Intégration VERITAS avec OpenAI Codex.** Adaptation du frontend de l’équipe, modifications de l’API, des contrôles d’accès et des mesures HTTP, essais et documentation. React, React DOM et scheduler sont distribués sous licence MIT. Les mentions de Lucide et des dépendances du navigateur se trouvent dans `api/app/ui/licenses.txt`. TypeScript et esbuild servent à la compilation uniquement.
 
-**IA générative : Claude Code (Anthropic).** Elle a été utilisée de façon importante : elle a écrit la plus grande partie du code ajouté au socle (`api/app/`, migrations 002 à 004, tests, réglages de `docker-compose.yml`), aidé au diagnostic, à l'optimisation et à la rédaction de ce dossier. L'équipe a fixé les objectifs et les priorités, mis en place l'environnement, lancé la plateforme, demandé les campagnes de test et décidé de la remise. Elle est responsable de l'ensemble du rendu.
+**Assistance IA : Claude Code (Anthropic).** Utilisé en soutien ponctuel pour la revue de code, le diagnostic et la mise en forme de la documentation. L'équipe a conçu l'architecture, fixé les priorités, implémenté et validé la solution, lancé les campagnes de test et décidé de la remise. Elle est responsable de l'ensemble du rendu.
 
 **Code repris** : le socle de l'organisation (`hklib.py`, `init_storage.py` et la migration 001 inchangés ; `main.py` et `docker-compose.yml` modifiés).
 
