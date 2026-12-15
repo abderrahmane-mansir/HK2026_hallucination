@@ -31,14 +31,14 @@ DECISIONS = Path(os.environ.get("HK_DECISIONS", "decisions.jsonl"))
 PORT = int(os.environ.get("HK_PORT", "8080"))
 STATIQUES = {"style.css": "text/css; charset=utf-8", "app.js": "text/javascript; charset=utf-8", "dm-sans.woff2": "font/woff2"}
 PAGE = 25
-CHOIX = {"valider": "Valider (vraie attaque)", "rejeter": "Rejeter (faux positif)", "escalader": "Escalader"}
+CHOIX = {"valider": "Valider après examen", "rejeter": "Rejeter (faux positif)", "escalader": "Escalader"}
 CHOIX_TABLEAU = {"accepter": "Accepter la proposition", "refuser": "Refuser la proposition"}
 FAMILLES = {"brute_force": "Force brute SSH", "credential_stuffing": "Identifiants volés", "web_scan": "Scan web", "sqli": "Injection SQL",
             "ddos": "Déni de service", "exfiltration": "Exfiltration", "lateral_movement": "Mouvement latéral", "unknown": "Comportement inconnu"}
 ACTIONS = {"bloquer_ip": "Bloquer l'adresse", "reinitialiser_compte": "Réinitialiser le compte", "limiter_debit": "Limiter le débit",
            "isoler_machine": "Isoler la machine", "escalader": "Escalader", "surveiller": "Surveiller", "aucune_action": "Aucune action"}
 DEFAUTS = {"horodatages_irrecuperables": "Dates perdues", "ip_invalides": "Adresses IP invalides", "octets_invalides": "Tailles de réponse invalides"}
-VERROU = threading.Lock()
+VERROU = threading.RLock()
 GENESE = "0" * 64
 
 
@@ -75,7 +75,7 @@ def nombre(v: object) -> float | None:
 def quand(a: dict) -> datetime | None:
     try:
         t = datetime.fromisoformat(str(a.get("timestamp")).replace("Z", "+00:00"))
-        return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+        return t.astimezone(timezone.utc) if t.tzinfo else t.replace(tzinfo=timezone.utc)
     except ValueError:
         return None
 
@@ -136,8 +136,36 @@ class Donnees:
 
 # ------------------------------------------------------------------------------------------------ journal
 
+class JournalInvalide(Exception):
+    """Le fichier doit être vérifié avant de reprendre les décisions."""
+
+
 def decisions() -> list[dict]:
-    return lire_jsonl(DECISIONS)
+    """Lecture stricte du journal, séparée de la lecture tolérante des alertes."""
+    with VERROU:
+        try:
+            fichier = DECISIONS.open("rb")
+        except FileNotFoundError:
+            return []
+        except OSError as exc:
+            raise JournalInvalide("Journal inaccessible") from exc
+        journal = []
+        try:
+            with fichier:
+                for numero, ligne in enumerate(fichier, 1):
+                    try:
+                        entree = json.loads(ligne.decode("utf-8"))
+                    except (ValueError, RecursionError) as exc:
+                        raise JournalInvalide(f"Chaîne rompue à la ligne {numero}") from exc
+                    if not isinstance(entree, dict) or not ligne.endswith(b"\n"):
+                        raise JournalInvalide(f"Chaîne rompue à la ligne {numero}")
+                    journal.append(entree)
+        except OSError as exc:
+            raise JournalInvalide("Lecture du journal impossible") from exc
+        erreur = rupture(journal)
+        if erreur is not None:
+            raise JournalInvalide(f"Chaîne rompue à la ligne {erreur}")
+        return journal
 
 
 def empreinte(entree: dict) -> str:
@@ -160,7 +188,13 @@ def rupture(journal: list[dict]) -> int | None:
     """Numéro de la première ligne qui ne suit pas la précédente (None si la chaîne est intacte)."""
     prec = GENESE
     for i, x in enumerate(journal, 1):
-        if x.get("precedente") != prec or x.get("empreinte") != empreinte(x):
+        if not all(isinstance(x.get(k), str) for k in ("event_id", "decision", "auteur", "motif", "quand_utc")):
+            return i
+        try:
+            valide = x.get("precedente") == prec and x.get("empreinte") == empreinte(x)
+        except (ValueError, RecursionError):
+            return i
+        if not valide:
             return i
         prec = x["empreinte"]
     return None
@@ -199,7 +233,7 @@ def d1(d: Donnees) -> dict:
          "options": ["Exploiter", "Exploiter avec réserve", "Mettre en quarantaine"], "ind": [], "pourquoi": "", "taux": {}}
     q, hab, s = d.qualite, d.validation.get("habitudes") or {}, d.seuils("D1")
     taux = taux_qualite(q)
-    if not taux or not s:
+    if len(taux) != len(DEFAUTS) or not s:
         return t | {"choix": None, "couleur": "gris", "pourquoi": "qualite.json ou les seuils de rapport_validation.json manquent : aucune décision proposée."}
     res, qua = s.get("reserve", {}), s.get("quarantaine", {})
     moyens = [k for k in taux if taux[k] >= res.get(k, 1)]
@@ -225,7 +259,8 @@ def d2(d: Donnees) -> dict:
          "ap": {}, "jour": {}, "usuel": {}}
     v, s = d.validation, d.seuils("D2")
     ap = {k: nombre(x) for k, x in (v.get("ap_par_famille") or {}).items() if nombre(x) is not None}
-    if not ap or not s or not d.evenements:
+    requis = ("map_min", "ap_famille_min", "facteur_derive_total", "facteur_derive_famille")
+    if not ap or not d.evenements or any(nombre(s.get(k)) is None for k in requis):
         return t | {"choix": None, "couleur": "gris", "pourquoi": "predictions.csv ou rapport_validation.json manque : aucune décision proposée."}
     hab = v.get("habitudes") or {}
     parf = hab.get("part_par_famille") or {}
@@ -269,14 +304,14 @@ def d3(d: Donnees, journal: list[dict]) -> dict:
     usuel = nombre((d.validation.get("habitudes") or {}).get("alertes_unknown_par_jour"))
     i = 2 if inconnues else 1 if attente else 0
     ind = [("Alertes en attente", f"{fr(len(attente))} sur {fr(len(d.alertes))}", f"budget : {fr(nombre(s.get('budget_par_jour')))} par jour · {len(d.jours)} jour(s)"),
-           ("Attaques présumées distinctes", fr(len(groupes)), f"même famille, moins de {fr(nombre(s.get('ecart_groupe_h')))} h d'écart"),
+           ("Groupes à examiner", fr(len(groupes)), f"même famille, moins de {fr(nombre(s.get('ecart_groupe_h')))} h d'écart"),
            ("Alertes « inconnu » en attente", fr(len(inconnues)), f"{fr(len(inconnues) / max(len(d.jours), 1))} par jour · habituel : {fr(usuel, 1)} par jour"),
            ("Actions proposées", ", ".join(f"{k} {n}" for k, n in actions.most_common(4)) or "aucune", "une action par alerte")]
     txt = ["Les alertes du budget ont toutes reçu une décision.",
            f"{fr(len(attente))} alertes attendent une décision ; aucune n'est de famille inconnue, donc l'ordre de priorité suffit.",
            f"{fr(len(inconnues))} alertes ne ressemblent à aucune attaque connue : sans procédure existante, elles demandent d'abord un jugement humain."][i]
     vide = not d.alertes
-    return t | {"choix": None if vide else i, "couleur": "gris" if vide else ["vert", "orange", "rouge"][i], "ind": ind,
+    return t | {"choix": None if vide else i, "couleur": "gris" if vide else ["vert", "orange", "orange"][i], "ind": [] if vide else ind,
                 "pourquoi": "alertes.jsonl est vide ou absent : aucune décision proposée." if vide else txt,
                 "attente": attente, "fait": len(d.alertes) - len(attente), "groupes": groupes}
 
@@ -285,7 +320,7 @@ def d4(d: Donnees) -> dict:
     t = {"id": "D4", "titre": "Mise en production", "question": "Peut-on déployer cette version ?",
          "options": ["Déployer", "Déployer avec réserves", "Ne pas déployer"], "ind": [], "pourquoi": "", "jauges": []}
     v, s = d.validation, d.seuils("D4")
-    if not v or not s:
+    if not v or not s or nombre(s.get("marge_reserve")) is None:
         return t | {"choix": None, "couleur": "gris", "pourquoi": "rapport_validation.json absent ou sans seuils : aucune décision proposée."}
     ec = v.get("ecart_temporel_aleatoire") or {}
     te, al = nombre(ec.get("temporel")), nombre(ec.get("aleatoire"))
@@ -310,7 +345,7 @@ def d4(d: Donnees) -> dict:
             proche.append(f"{n.lower()} : {f(x)}, à plus de {pc(marge, 0)} de la limite ({f(lim)})")
     r, rm = nombre(v.get("rappel_campagnes_budget")), nombre(s.get("rappel_campagnes_budget"))
     ind.append(("Campagnes vues en validation", pc(r, 0), f"minimum : {pc(rm, 0)}"))
-    if r is None:
+    if r is None or rm is None:
         manque.append("Campagnes vues en validation")
     elif rm and r < rm:
         hors.append(f"campagnes vues : {pc(r, 0)} (minimum {pc(rm, 0)})")
@@ -328,7 +363,7 @@ def e(x: object) -> str:
     return html.escape(str(x), quote=True)
 
 
-COUL = {"vert": "#1fa75c", "orange": "#f2a541", "rouge": "#f0483e", "gris": "#8a837e"}
+COUL = {"vert": "#4ade80", "orange": "#facc15", "rouge": "#f87171", "gris": "#8a837e"}
 IC = {"grille": '<rect x="2" y="2" width="6" height="14"/><rect x="10" y="2" width="6" height="5"/><rect x="10" y="9" width="6" height="7"/>',
       "qualite": '<path d="M9 2l6 2v5c0 4-3 6-6 7-3-1-6-3-6-7V4z"/><path d="M6.5 9l2 2 3.5-4"/>',
       "modele": '<circle cx="9" cy="9" r="6.5"/><circle cx="9" cy="9" r="2"/>', "alerte": '<path d="M9 2l7.5 13h-15z"/><path d="M9 7v4M9 13v.5"/>',
@@ -343,92 +378,17 @@ def icone(n: str) -> str:
             f'aria-hidden="true">{IC[n]}</svg>')
 
 
-def barres(valeurs: list[tuple[str, float, str]], couleur: str) -> str:
-    """Petites barres à mèche ; hauteur = part du maximum (au moins 6 % pour rester visible)."""
-    m = max([v for _, v, _ in valeurs] + [1e-9])
-    pas, haut = 9, 54
-    o = []
-    for i, (_, v, info) in enumerate(valeurs):
-        h, x = max(.06, min(v / m, 1)) * 40, i * pas + 3
-        o.append(f'<g data-info="{e(info)}"><rect x="{x - 3}" y="0" width="{pas}" height="{haut}" fill="transparent"/>'
-                 f'<rect x="{x + 1.75}" y="{haut - h - 10:.1f}" width="1.5" height="{h + 10:.1f}" fill="{couleur}" opacity=".6"/>'
-                 f'<rect x="{x}" y="{haut - h - 4:.1f}" width="5" height="{h:.1f}" rx="1" fill="{couleur}"/></g>')
-    larg = pas * len(valeurs)
-    return f'<svg class="viz" width="{larg}" height="{haut}" viewBox="0 0 {larg} {haut}" role="img" aria-label="{e("; ".join(v[2] for v in valeurs))}">{"".join(o)}</svg>'
+# Navigation et composants communs
 
-
-def cadran(part: float | None, couleur: str, info: str, demi: bool) -> str:
-    """Anneau (tour complet) ou demi-jauge : graduations, puis arc plein pour la valeur."""
-    p = min(max(part or 0, 0), 1)
-    a0, tour, n = (math.pi, math.pi, 34) if demi else (-math.pi / 2, 2 * math.pi, 48)
-    r, cx, cy, larg, haut = (44, 50, 50, 100, 56) if demi else (30, 35, 35, 70, 70)
-    pt = lambda rr, a: (cx + rr * math.cos(a), cy + rr * math.sin(a))
-    tics = ""
-    for i in range(n + (1 if demi else 0)):
-        (x1, y1), (x2, y2) = pt(r - 2.5, a0 + tour * i / n), pt(r + 2, a0 + tour * i / n)
-        tics += f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}"/>'
-    trait = ""
-    if p > 0:
-        ang = tour * min(p, .9999)
-        (x1, y1), (x2, y2) = pt(r, a0), pt(r, a0 + ang)
-        trait = f'<path d="M{x1:.2f} {y1:.2f}A{r} {r} 0 {1 if ang > math.pi else 0} 1 {x2:.2f} {y2:.2f}" fill="none" stroke="{couleur}" stroke-width="5"/>'
-    txt = "" if demi else f'<text x="{cx}" y="{cy + 5}" text-anchor="middle" style="fill:#f3efec;font-size:14px">{100 * p:.0f}%</text>'
-    return (f'<svg class="viz" data-info="{e(info)}" width="{larg}" height="{haut}" viewBox="0 0 {larg} {haut}" role="img" aria-label="{e(info)}">'
-            f'<g stroke="rgba(255,255,255,.28)">{tics}</g>{trait}{txt}</svg>')
-
-
-def jauge(part: float) -> str:
-    """Barre pleine suivie de graduations, comme une réglette."""
-    x = 600 * min(max(part, 0), 1)
-    tics = "".join(f"M{i} 2v4" for i in range(int(x) + 6, 600, 5))
-    return (f'<svg class="jauge" viewBox="0 0 600 8" preserveAspectRatio="none" aria-hidden="true"><path d="{tics}" stroke="rgba(255,255,255,.3)"/>'
-            f'<rect x="0" y="2" width="{x:.1f}" height="4" rx="2" fill="#f2552c"/></svg>')
-
-
-def carte_menaces(al: list[dict], jours: list[str]) -> str:
-    """Une ligne par famille, le temps en abscisse ; la surface du cercle suit le nombre d'alertes du créneau."""
-    jours = [j for j in jours if j != "sans date"]
-    fams = [f for f in FAMILLES if any(a["_fam"] == f for a in al)]
-    if not fams or not jours:
-        return '<p class="doux">Aucune alerte à placer dans le temps.</p>'
-    seul = len(jours) == 1
-    pas = 1 if seul else 4
-    par_jour = 24 // pas
-    n, gauche, droite, top, hl, larg = len(jours) * par_jour, 150, 20, 10, 46, 720
-    haut = top + hl * len(fams) + 26
-    X = lambda i: gauche + (larg - gauche - droite) * i / n
-    c: Counter = Counter()
-    for a in al:
-        if a["_t"] and a["_jour"] in jours:
-            c[a["_fam"], jours.index(a["_jour"]) * par_jour + a["_t"].hour // pas] += 1
-    m = max(c.values(), default=1)
-    o = []
-    for k, f in enumerate(fams):
-        y = top + hl * k + hl / 2
-        o.append(f'<line x1="{gauche}" x2="{larg - droite}" y1="{y}" y2="{y}" stroke="rgba(255,255,255,.07)"/><text x="0" y="{y + 4}" font-size="13" style="fill:#d5cec9">{e(nom(f))}</text>')
-    reperes = [(X(h), f"{h:02d} h") for h in range(0, 24, 3)] if seul else [(X(j * par_jour), f"{d[8:]}/{d[5:7]}") for j, d in enumerate(jours)]
-    for x, lab in reperes:
-        o.append(f'<line x1="{x:.1f}" x2="{x:.1f}" y1="{top}" y2="{haut - 22}" stroke="rgba(255,255,255,.07)"/><text x="{x + 4:.1f}" y="{haut - 6}" font-size="12">{lab}</text>')
-    for (f, i), v in sorted(c.items(), key=lambda kv: -kv[1]):
-        if f not in fams:
-            continue
-        r, x, y, h = 5 + 21 * math.sqrt(v / m), X(i + .5), top + hl * fams.index(f) + hl / 2, i % par_jour * pas
-        info = f"{nom(f)} : {v} alerte{'s' if v > 1 else ''}, le {jours[i // par_jour]} de {h:02d} h à {h + pas:02d} h UTC"
-        o.append(f'<g class="b" data-info="{e(info)}"><circle cx="{x:.1f}" cy="{y}" r="{r:.1f}" fill="#f2552c" opacity=".2"/>'
-                 f'<circle cx="{x:.1f}" cy="{y}" r="{.66 * r:.1f}" fill="#f2552c" opacity=".38"/><circle cx="{x:.1f}" cy="{y}" r="{.36 * r:.1f}" fill="#f2552c"/></g>')
-    return f'<svg viewBox="0 0 {larg} {haut}" width="100%" role="img" aria-label="Alertes par famille et par créneau de {pas} h ; mêmes chiffres dans la page Alertes">{"".join(o)}</svg>'
-
-
-# ------------------------------------------------------------------------------------------------ pages
-
-MENU = [("/", "grille", "Tableau de bord"), ("/alertes", "alerte", "Alertes à traiter"), ("/d1", "qualite", "Qualité des journaux"), ("/d2", "modele", "Santé du modèle"),
-        ("/d4", "prod", "Mise en production"), ("/journal", "journal", "Journal")]
-LOGO = '<svg viewBox="0 0 24 24" fill="none" stroke="#f2552c" stroke-width="2.4" aria-hidden="true"><path d="M21 12a9 9 0 1 1-5-8"/><circle cx="12" cy="12" r="3" fill="#f2552c"/></svg>'
+MENU = [("/", "grille", "Vue d’ensemble"), ("/d1", "qualite", "D1 · Qualité des données"),
+        ("/d2", "modele", "D2 · Santé du modèle"), ("/alertes", "alerte", "D3 · Investigation"),
+        ("/d4", "prod", "D4 · Déploiement"), ("/journal", "journal", "Journal des décisions")]
+LOGO = '<svg viewBox="0 0 24 24" fill="none" stroke="#ff641f" stroke-width="2.4" aria-hidden="true"><path d="M21 12a9 9 0 1 1-5-8"/><circle cx="12" cy="12" r="3" fill="#ff641f"/></svg>'
 ETATS = {"attente": ("En attente", "gris"), "escalader": ("Escaladées", "orange"), "valider": ("Validées", "vert"), "rejeter": ("Rejetées", "rouge")}
 PASTILLE = {"gris": '<circle cx="8" cy="8" r="6" fill="none" stroke="#d5cec9" stroke-width="1.4"/>',
-            "orange": '<path d="M8 1.500L15 14H1z" fill="#f2a541"/><path d="M8 6v4M8 12v.5" stroke="#1b100b" stroke-width="1.6"/>',
-            "vert": '<rect x="1.500" y="1.500" width="13" height="13" rx="3" fill="#1fa75c"/><path d="M5 8.300l2.200 2.200L11.200 6" fill="none" stroke="#fff" stroke-width="1.6"/>',
-            "rouge": '<path d="M5.200 1.500h5.600l3.700 3.700v5.600l-3.700 3.700H5.200l-3.700-3.700V5.200z" fill="#f0483e"/><path d="M8 4.500v4.500M8 11v.6" stroke="#fff" stroke-width="1.6"/>'}
+            "orange": '<path d="M8 1.500L15 14H1z" fill="#facc15"/><path d="M8 6v4M8 12v.5" stroke="#1b100b" stroke-width="1.6"/>',
+            "vert": '<rect x="1.500" y="1.500" width="13" height="13" rx="3" fill="#4ade80"/><path d="M5 8.300l2.200 2.200L11.200 6" fill="none" stroke="#fff" stroke-width="1.6"/>',
+            "rouge": '<path d="M5.200 1.500h5.600l3.700 3.700v5.600l-3.700 3.700H5.200l-3.700-3.700V5.200z" fill="#f87171"/><path d="M8 4.500v4.500M8 11v.6" stroke="#fff" stroke-width="1.6"/>'}
 
 
 def etat_un(k: str) -> str:
@@ -461,11 +421,11 @@ def gabarit(titre: str, corps: str, actif: str = "", fil: list[tuple[str, str]] 
         tete = f'<div class="fil"><a href="/" aria-label="Tableau de bord">{icone("maison")}</a>{chemin}</div><div class="haut"><h1>{e(titre)}</h1><div class="outils">{outils}</div></div>'
     d = Serveur.donnees
     periode = f"{d.jours[0][8:]}/{d.jours[0][5:7]} au {d.jours[-1][8:]}/{d.jours[-1][5:7]}" if d.jours and d.jours[0] != "sans date" else "aucune alerte"
-    return (f'<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{e(titre)} · Sentinelle</title>'
-            f'<link rel="stylesheet" href="/static/style.css"></head><body><div class="app"><aside><a class="logo" href="/">{LOGO}SENTINELLE</a>'
-            '<div class="cta"><a href="/alertes">Traiter les alertes</a><a href="/recharger" title="Recharger les fichiers de résultats" aria-label="Recharger les fichiers de résultats">↻</a></div>'
-            f'<nav>{liens}</nav><div class="bas"><a href="http://127.0.0.1:3000" target="_blank" rel="noopener">{icone("graphe")}Ouvrir Grafana</a>'
-            f'<p><b>{fr(d.evenements)}</b> événements<br><small>{e(periode)}</small></p></div></aside><main class="page">{tete}{corps}</main></div>'
+    return (f'<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{e(titre)} · CY FORCE</title>'
+            f'<link rel="stylesheet" href="/static/style.css"></head><body><div class="app"><aside><a class="logo" href="/">{LOGO}<strong>CY FORCE</strong></a>'
+            '<small class="sub">Security Operations / Sentinelle</small><div class="cta"><a href="/alertes">Traiter les alertes</a><a href="/recharger" title="Recharger les fichiers de résultats" aria-label="Recharger les fichiers de résultats">↻</a></div>'
+            f'<nav>{liens}</nav><div class="bas"><a href="http://127.0.0.1:3000/d/hk-sentinelle/sentinelle" target="_blank" rel="noopener">{icone("graphe")}Ouvrir Grafana</a>'
+            f'<p><b>{fr(d.evenements or None)}</b> prédictions<br><small>{e(periode)}</small></p></div></aside><main class="page">{tete}{corps}</main></div>'
             '<div id="bulle" role="status"></div><script src="/static/app.js"></script></body></html>').encode()
 
 
@@ -477,8 +437,8 @@ def formulaire(objet: str, proposition: str, choix: dict, retour: str) -> str:
     opts = "".join(f'<option value="{k}">{e(v)}</option>' for k, v in choix.items())
     caches = "".join(f'<input type="hidden" name="{k}" value="{e(v)}">' for k, v in (("event_id", objet), ("proposition", proposition), ("retour", retour)))
     return (f'<form class="dec" method="post" action="/decision">{caches}<select name="decision" aria-label="Décision">{opts}</select>'
-            '<input name="motif" placeholder="Motif" aria-label="Motif" maxlength="300" required><input name="auteur" placeholder="Votre nom" aria-label="Votre nom" maxlength="80" required>'
-            '<button>Enregistrer</button></form>')
+            '<input name="motif" placeholder="Motif" aria-label="Motif" maxlength="300" pattern=".*\\S.*" required><input name="auteur" placeholder="Votre nom" aria-label="Votre nom" maxlength="80" pattern=".*\\S.*" required>'
+            '<button>Enregistrer</button><small class="note">Journal uniquement · Aucune action automatique.</small></form>')
 
 
 def tableau(t: dict, journal: list[dict], retour: str) -> str:
@@ -492,8 +452,9 @@ def tableau(t: dict, journal: list[dict], retour: str) -> str:
     suivi = "Aucune décision enregistrée pour ce tableau."
     if der:
         suivi = f'Dernière décision : {e(CHOIX_TABLEAU.get(der.get("decision"), der.get("decision")))}, par {e(der.get("auteur"))}, le {e(date_lisible(der.get("quand_utc")))} UTC.'
-    return (f'<section class="tab" id="{t["id"]}"><h2>{t["id"]} · {e(t["titre"])}</h2><p class="q">{e(t["question"])}</p><table>{lignes}</table><div class="options">{opts}</div>'
-            f'<p class="pourquoi"><b>Décision proposée : {e(prop)}.</b> {e(t["pourquoi"])}</p>{formulaire(t["id"], prop, CHOIX_TABLEAU, retour)}<p class="der">{suivi}</p></section>')
+    form = formulaire(t["id"], prop, CHOIX_TABLEAU, retour + "#" + t["id"]) if t["choix"] is not None else ""
+    return (f'<section class="tab" id="{t["id"]}"><h2>{t["id"]} · {e(t["titre"])}</h2><p class="q">{e(t["question"])}</p><table><thead><tr><th>Indicateur</th><th>Mesure</th><th>Référence</th></tr></thead>{lignes}</table><div class="options">{opts}</div>'
+            f'<p class="pourquoi"><b>Décision proposée : {e(prop)}.</b> {e(t["pourquoi"])}</p>{form}<p class="der" role="status">{suivi}</p></section>')
 
 
 def lien_alerte(a: dict) -> str:
@@ -506,6 +467,8 @@ def action(a: dict) -> str:
 
 def activite(d: Donnees, t3: dict, journal: list[dict], tri: str) -> str:
     cle = (lambda g: -g["fin"].timestamp()) if tri == "date" else (lambda g: (g["fam"] != "unknown", g["tete"]["_rang"], -len(g["alertes"])))
+    if not d.alertes and not journal:
+        return '<p class="doux">Activité indisponible · Fichier d’alertes absent ou vide.</p>'
     o = []
     for x in list(reversed(journal))[:2]:
         a = d.par_id.get(str(x.get("event_id")))
@@ -520,7 +483,7 @@ def activite(d: Donnees, t3: dict, journal: list[dict], tri: str) -> str:
         o.append((lien_alerte(a), "oeil" if g["fam"] == "unknown" else "alerte", f"{nom(g['fam'])} : {n} alerte{'s' if n > 1 else ''}",
                   f"{action(a)} • {g['debut']:%d/%m %H:%M} à {g['fin']:%d/%m %H:%M} UTC"))
     return "".join(f'<a class="act" href="{e(u)}"><span class="ic">{icone(i)}</span><span><b>{e(a)}</b><small>{e(b)}</small></span><span aria-hidden="true">↗</span></a>'
-                   for u, i, a, b in o[:12]) or '<p class="doux">Aucune alerte en attente.</p>'
+                   for u, i, a, b in o[:6]) or '<p class="doux">Aucune alerte en attente.</p>'
 
 
 def options(valeurs: list[tuple[str, str]], choisi: str) -> str:
@@ -537,28 +500,36 @@ def accueil(d: Donnees, q: dict) -> bytes:
     jour = q.get("jour", "") if q.get("jour") in d.jours else ""
     tri = "date" if q.get("tri") == "date" else "priorite"
     al = [x for x in d.alertes if not jour or x["_jour"] == jour]
-    b1 = [(n, (nombre(v.get(k)) or 0) / max(nombre(v.get("evenements")) or nombre(v.get("lignes")) or 1, 1), f"{n}, {mini(DEFAUTS[k])} : {fr(nombre(v.get(k)) or 0)}")
-          for n, v in collecteurs(d).items() for k in DEFAUTS]
-    pire, nd, tp = a.get("pire"), len(d.alertes), nombre(d.validation.get("temps_predict_s"))
-    cartes = [
-        ("/d1", "Journaux", badge(a, ["Exploiter", "Avec réserve", "Quarantaine"]), pc(a["taux"][pire]) if pire else "—",
-         f"{mini(DEFAUTS[pire])} · réserve dès {pc(d.seuils('D1').get('reserve', {}).get(pire))}" if pire else "qualite.json absent", barres(b1, COUL[a["couleur"]]) if b1 else ""),
-        ("/d2", "Modèle", badge(b, ["En service", "Surveillance", "Pas seul"]), fr(b["map"], 3) if b["map"] is not None else "—",
-         "précision moyenne en validation", cadran(b["map"], COUL[b["couleur"]], f"Précision moyenne en validation : {fr(b['map'], 3)}", False)),
-        ("/alertes", "Alertes", badge(c, ["À jour", "À traiter", "Inconnu d'abord"]), fr(len(c["attente"])),
-         f"en attente · {fr(c['fait'])} traitées sur {fr(nd)}", cadran(c["fait"] / nd if nd else 0, COUL["vert"], f"{fr(c['fait'])} alertes traitées sur {fr(nd)}", True)),
-        ("/d4", "Production", badge(f, ["Déployer", "Avec réserves", "Ne pas déployer"]), f"{fr(tp)} s" if tp else "—",
-         f"prédiction · limite {fr(nombre(d.seuils('D4').get('temps_predict_s')))} s", barres(f["jauges"], COUL[f["couleur"]]) if f["jauges"] else "")]
-    kpi = "".join(f'<a class="kpi" href="{u}"><h2>{e(n)}</h2>{bdg}<span class="val">{e(v)}</span>{viz or "<span></span>"}<small>{e(s)}</small></a>' for u, n, bdg, v, s, viz in cartes)
-    cf = Counter(x["_fam"] for x in al)
-    m = max(cf.values(), default=1)
-    lignes = "".join(f'<a class="ligne" href="/alertes?{e(urlencode({"famille": k, "jour": jour}))}"><div><span>{n}</span><span>{e(nom(k))}</span></div>{jauge(n / m)}</a>' for k, n in cf.most_common())
-    sel_jour = f'<form><input type="hidden" name="tri" value="{tri}"><select class="nu" name="jour" data-auto aria-label="Jour">{options([("", "Tous les jours")] + [(j, j) for j in d.jours], jour)}</select></form>'
-    sel_tri = (f'<form><input type="hidden" name="jour" value="{e(jour)}"><select class="nu" name="tri" data-auto aria-label="Trier par">'
-               f'{options([("priorite", "Trier par priorité"), ("date", "Trier par date")], tri)}</select></form>')
-    return gabarit("Tableau de bord", f'<h1 class="cache">Tableau de bord Sentinelle</h1><div class="cartes">{kpi}</div><div class="deux">'
-                   f'<section class="bloc"><div class="tete"><h2>Carte des menaces</h2>{sel_jour}</div>{carte_menaces(al, [jour] if jour else d.jours)}{lignes}</section>'
-                   f'<section class="bloc"><div class="tete"><h2>Activité récente</h2>{sel_tri}</div>{activite(d, c, journal, tri)}</section></div>'
+    mesures = [("Lignes reçues", nombre(d.qualite.get("lignes_lues"))),
+               ("Prédictions", d.evenements or None),
+               ("Doublons retirés", nombre(d.qualite.get("doublons_supprimes"))),
+               ("Alertes", len(d.alertes) or None),
+               ("En attente", len(c["attente"]) if d.alertes else None)]
+    chiffres = "".join(f'<div><small>{n}</small><strong>{fr(x)}</strong></div>' for n, x in mesures)
+    etapes = "".join(
+        f'<a href="#{t["id"]}"><small>{t["id"]} · {e(t["titre"])}</small>{badge(t, t["options"])}</a>'
+        for t in (a, b, c, f))
+    heures = Counter(x["_t"].hour for x in al if x["_t"])
+    pic = max(heures.values(), default=1)
+    ruban = "".join(
+        f'<span style="height:{max(2, 100 * heures[h] / pic):.1f}%" data-info="{h:02d} h UTC · {heures[h]} alertes"></span>'
+        for h in range(24))
+    bins = "".join(f'<small>{h:02d} h</small>' for h in range(0, 24, 4))
+    resume = ", ".join(f"{h} h : {heures[h]}" for h in range(24))
+    graphe = (f'<div role="img" aria-label="Alertes par heure UTC · {resume}"><div class="ruban">{ruban}</div><div class="heures">{bins}</div></div>'
+              if heures else '<p class="doux">Horaires indisponibles</p>')
+    familles = Counter(x["_fam"] for x in al)
+    lignes = "".join(
+        f'<a class="fam" href="/alertes?{e(urlencode(dict(famille=k, jour=jour, etat="toutes")))}"><span>{e(nom(k))}</span>'
+        f'<meter min="0" max="{len(al)}" value="{n}"></meter><b>{fr(n)}</b></a>'
+        for k, n in familles.most_common())
+    sel_jour = f'<form><input type="hidden" name="tri" value="{tri}"><select name="jour" data-auto aria-label="Jour">{options([("", "Tous les jours")] + [(j, j) for j in d.jours], jour)}</select><noscript><button>Filtrer</button></noscript></form>'
+    sel_tri = f'<form><input type="hidden" name="jour" value="{e(jour)}"><select name="tri" data-auto aria-label="Trier par">{options([("priorite", "Priorité"), ("date", "Date")], tri)}</select><noscript><button>Trier</button></noscript></form>'
+    return gabarit("Vue d’ensemble", f'<div class="tete"><h1>Vue d’ensemble</h1><a class="btn" href="/journal">Journal ↗</a></div>'
+                   f'<div class="mesures">{chiffres}</div><p class="doux">Test public sans étiquettes · Les prédictions restent à vérifier. Les performances de D2 proviennent de la validation temporelle.</p>'
+                   f'<div class="etapes">{etapes}</div><div class="deux">'
+                   f'<section class="bloc"><div class="tete"><h2>Alertes par heure · UTC</h2>{sel_jour}</div>{graphe}{lignes}</section>'
+                   f'<section class="bloc"><div class="tete"><h2>Activité et priorités</h2>{sel_tri}</div>{activite(d, c, journal, tri)}</section></div>'
                    f'<h2 class="titre">Décisions à prendre</h2><div class="grille">{"".join(tableau(t, journal, "/") for t in (a, b, c, f))}</div>', "/")
 
 
@@ -576,6 +547,8 @@ def cases(part: float, couleur: str) -> str:
 
 
 def controles(L: list[dict], t: dict) -> str:
+    if not L:
+        return '<p class="bandeau">Contrôles indisponibles · Vérifiez les données et les seuils de validation.</p>'
     ok = sum(x["etat"] == "vert" for x in L)
     lib = {"vert": "satisfait", "orange": "à surveiller", "rouge": "non satisfait", "gris": "non mesuré"}
     lignes = "".join(
@@ -626,8 +599,8 @@ def page_d4(d: Donnees, q: dict) -> bytes:
     for n, v, seuil in t["ind"]:
         p = parts.get(n)
         if n == "Campagnes vues en validation":
-            r, rm = nombre(d.validation.get("rappel_campagnes_budget")), nombre(d.seuils("D4").get("rappel_campagnes_budget")) or 0
-            etat, p, ech = ("gris" if r is None else "vert" if r >= rm else "rouge"), r or 0, f"{v} des campagnes"
+            r, rm = nombre(d.validation.get("rappel_campagnes_budget")), nombre(d.seuils("D4").get("rappel_campagnes_budget"))
+            etat, p, ech = ("gris" if r is None or rm is None else "vert" if r >= rm else "rouge"), r or 0, f"{v} des campagnes"
         else:
             etat, ech = ("gris" if p is None else "rouge" if p > 1 else "orange" if p > marge else "vert"), "non mesuré" if p is None else f"{pc(p, 0)} de la limite"
         L.append({"id": f"P-{len(L) + 1:02d}", "nom": n, "valeur": v, "seuil": seuil, "etat": etat, "part": p or 0, "echelle": ech, "detail": f"<p>{e(quoi.get(n, ''))}</p>"})
@@ -638,20 +611,7 @@ def page_d4(d: Donnees, q: dict) -> bytes:
 
 def gravite(a: dict) -> tuple[str, str]:
     s = nombre(a.get("score")) or 0
-    return ("Élevée", "#f0483e") if s >= .95 else ("Moyenne", "#f2a541") if s >= .75 else ("Modérée", "#e8dc6a")
-
-
-def sphere() -> str:
-    """Globe en fil de fer, dessiné par calcul."""
-    o, R, inc = [], 120, .35
-    def pt(la: float, lo: float) -> str:
-        x, y, z = math.cos(la) * math.sin(lo), math.sin(la), math.cos(la) * math.cos(lo)
-        return f"{150 + R * x:.1f} {150 - R * (y * math.cos(inc) - z * math.sin(inc)):.1f}"
-    for i in range(-5, 6):
-        o.append("M" + "L".join(pt(i * math.pi / 12, k * math.pi / 18) for k in range(-18, 19)))
-    for i in range(18):
-        o.append("M" + "L".join(pt(k * math.pi / 24, i * math.pi / 9 + k * .06) for k in range(-12, 13)))
-    return f'<svg class="sphere" viewBox="0 0 300 300" aria-hidden="true"><path d="{"".join(o)}" fill="none" stroke="#f2702c" stroke-width=".7" opacity=".75"/></svg>'
+    return ("Élevée", "#f87171") if s >= .95 else ("Moyenne", "#facc15") if s >= .75 else ("Modérée", "#a6a6a6")
 
 
 def filtrer(d: Donnees, q: dict) -> tuple[list[dict], dict, dict]:
@@ -660,9 +620,13 @@ def filtrer(d: Donnees, q: dict) -> tuple[list[dict], dict, dict]:
          "etat": q.get("etat") if q.get("etat") in (*ETATS, "toutes") else "attente"}
     etat = lambda a: faites[a["event_id"]].get("decision") if a["event_id"] in faites else "attente"
     L = [a for a in d.alertes if (not f["famille"] or a["_fam"] == f["famille"]) and (not f["jour"] or a["_jour"] == f["jour"])]
-    for a in L:
-        a["_etat"] = etat(a)
-    L.sort(key=lambda a: (a["_rang"], a["_jour"]))
+    f["gravite"] = q.get("gravite", "") if q.get("gravite") in ("Élevée", "Moyenne", "Modérée") else ""
+    f["recherche"] = q.get("recherche", "").strip()[:80]
+    f["ordre"] = "desc" if q.get("ordre") == "desc" else "asc"
+    L = [dict(a, _etat=etat(a)) for a in L
+         if (not f["gravite"] or gravite(a)[0] == f["gravite"])
+         and f["recherche"].casefold() in f'{a["event_id"]} {a["_fam"]} {nom(a["_fam"])}'.casefold()]
+    L.sort(key=lambda a: (a["_rang"], a["_jour"]), reverse=f["ordre"] == "desc")
     return L, f, faites
 
 
@@ -690,14 +654,18 @@ def page_alertes(d: Donnees, q: dict) -> bytes:
     puces = "".join(f'<span class="puce">{n} est <b>{e(v)}</b><a href="{lien(**{k: ""})}" aria-label="Retirer ce filtre">×</a></span>' for k, n, v in
                     (("famille", "Famille", nom(f["famille"]) if f["famille"] else ""), ("jour", "Jour", f["jour"])) if v)
     menus = [("famille", "Famille", [("", "Toutes les familles")] + list(FAMILLES.items())), ("jour", "Jour", [("", "Tous les jours")] + [(j, j) for j in d.jours])]
+    menus += [("gravite", "Gravité", [("", "Toutes gravités")] + [(g, g) for g in ("Élevée", "Moyenne", "Modérée")]),
+              ("ordre", "Priorité du jour", [("asc", "Rang croissant"), ("desc", "Rang décroissant")])]
     if not colonnes:
         menus.insert(0, ("etat", "État", [(k, v[0]) for k, v in ETATS.items()] + [("toutes", "Toutes")]))
     sel = "".join(f'<select name="{k}" data-auto aria-label="{n}">{options(o, f[k])}</select>' for k, n, o in menus)
-    filtres = f'<form class="filtres"><input type="hidden" name="vue" value="{"colonnes" if colonnes else "liste"}">{sel}<noscript><button>Filtrer</button></noscript>{puces}</form>'
+    filtres = f'<form class="filtres"><input type="hidden" name="vue" value="{"colonnes" if colonnes else "liste"}"><input type="search" name="recherche" aria-label="Identifiant ou famille" placeholder="Identifiant ou famille" maxlength="80" value="{e(f["recherche"])}">{sel}<button>Filtrer</button><a class="btn" href="/alertes">Réinitialiser</a>{puces}</form>'
     L = tous if colonnes else [a for a in tous if f["etat"] in ("toutes", a["_etat"])]
     date = lambda a: f"{a['_t']:%Y-%m-%d %H:%M}" if a["_t"] else "sans date"
-    if not L:
-        corps = f'<div class="vide">{sphere()}<h2>Aucune alerte ne correspond à ces filtres</h2><a class="btn fort" href="/alertes?etat=toutes">Voir toutes les alertes</a></div>'
+    if not d.alertes:
+        corps = '<p class="vide">Alertes indisponibles · Vérifiez le fichier alertes.jsonl.</p>'
+    elif not L:
+        corps = '<div class="vide"><h2>Aucune alerte ne correspond à ces filtres</h2><a class="btn fort" href="/alertes?etat=toutes">Voir toutes les alertes</a></div>'
     elif colonnes:
         corps = ""
         for k, (n, c) in ETATS.items():
@@ -718,7 +686,7 @@ def page_alertes(d: Donnees, q: dict) -> bytes:
             lignes += (f'<tr><td class="n">{a["_rang"]}</td><td class="nw"><i class="car" style="background:{c}"></i>{g}</td><td><a href="{e(lien_alerte(a))}"><b>{e(nom(a["_fam"]))}</b></a></td><td><ul class="fac">{fac}</ul></td><td class="n">{fr(nombre(a.get("score")), 3)}</td>'
                        f'<td>{e(action(a))}</td><td class="nw">{pastille(ce, n)} {etat_un(a["_etat"])}</td><td>{avatar(str(x.get("auteur"))) if x else "–"}</td><td class="nw">{date(a)}</td><td><a class="btn" href="{e(lien_alerte(a))}" aria-label="Ouvrir et décider" title="Ouvrir et décider">↗</a></td></tr>')
         nav = f'<p class="nav">{f"<a class=btn href={chr(34)}{lien(page=p - 1)}{chr(34)}>← Précédente</a>" if p > 1 else ""}<span>Page {p} sur {pages} · {fr(len(L))} alerte{"s" if len(L) > 1 else ""}</span>{f"<a class=btn href={chr(34)}{lien(page=p + 1)}{chr(34)}>Suivante →</a>" if p < pages else ""}</p>'
-        corps = (f'<div class="defile"><table class="liste"><tr><th class="n">Rang</th><th>Gravité</th><th>Famille</th><th>Pourquoi : 3 facteurs</th><th class="n">Score</th><th>Action proposée</th><th>État</th><th>Analyste</th><th>Date (UTC)</th><th></th></tr>{lignes}</table></div>{nav}'
+        corps = (f'<p><a class="btn" href="#D3">Décision D3 ↓</a> · {fr(len(L))} alertes</p><div class="defile" tabindex="0" aria-label="File des alertes"><table class="liste"><tr><th class="n"><a href="{lien(ordre="desc" if f["ordre"] == "asc" else "asc")}">Rang ↕</a></th><th>Gravité</th><th>Famille</th><th>Pourquoi : 3 facteurs</th><th class="n">Score</th><th>Action proposée</th><th>État</th><th>Analyste</th><th>Date (UTC)</th><th></th></tr>{lignes}</table></div>{nav}'
                  '<p class="doux">Rang : ordre de priorité du jour. Gravité : élevée dès 0,95 de score, moyenne dès 0,75.</p>')
     return gabarit("Alertes à traiter", f'{filtres}{corps}<br>{tableau(d3(d, journal), journal, "/alertes")}', "/alertes", [], outils)
 
@@ -752,7 +720,7 @@ def radar(ici: Counter, tout: Counter, n_ici: int, n_tout: int) -> str:
         x, y = P(i, R + 16)
         lab += f'<text x="{x:.1f}" y="{y + 4:.1f}" font-size="12" text-anchor="{"middle" if abs(x - cx) < 12 else "start" if x > cx else "end"}" style="fill:#f3efec" data-info="{e(f"{k} : cité par {pc(a[i], 0)} des alertes de cette attaque, {pc(b[i], 0)} de toutes les alertes")}">{e(k)}</text>'
     return (f'<svg viewBox="0 0 460 320" width="100%" style="max-width:540px;display:block;margin:auto" role="img" aria-label="{e("; ".join(f"{k} {pc(a[i], 0)} contre {pc(b[i], 0)}" for i, k in enumerate(axes)))}"><g fill="none" stroke="rgba(255,255,255,.2)">{grille}</g>'
-            f'<polygon points="{poly([R * min(v, 1) for v in b])}" fill="#3987e5" fill-opacity=".2" stroke="#3987e5" stroke-width="1.500"/><polygon points="{poly([R * min(v, 1) for v in a])}" fill="#f2552c" fill-opacity=".38" stroke="#f2552c" stroke-width="2"/>{lab}</svg>')
+            f'<polygon points="{poly([R * min(v, 1) for v in b])}" fill="#3987e5" fill-opacity=".2" stroke="#3987e5" stroke-width="1.500"/><polygon points="{poly([R * min(v, 1) for v in a])}" fill="#ff641f" fill-opacity=".38" stroke="#ff641f" stroke-width="2"/>{lab}</svg>')
 
 
 def horloge(alertes: list[dict]) -> str:
@@ -769,7 +737,7 @@ def horloge(alertes: list[dict]) -> str:
         r = R * math.sqrt(n / m)
         (x1, y1), (x2, y2) = P(h, r), P(h + 1, r)
         info = f"{n} alerte{'s' if n > 1 else ''} entre {h:02d} h et {h + 1:02d} h UTC"
-        o += f'<path data-info="{info}" d="M{cx} {cx}L{x1:.1f} {y1:.1f}A{r:.1f} {r:.1f} 0 0 1 {x2:.1f} {y2:.1f}Z" fill="#f2552c" fill-opacity=".6" stroke="#f2552c"/>'
+        o += f'<path data-info="{info}" d="M{cx} {cx}L{x1:.1f} {y1:.1f}A{r:.1f} {r:.1f} 0 0 1 {x2:.1f} {y2:.1f}Z" fill="#ff641f" fill-opacity=".6" stroke="#ff641f"/>'
     return f'<svg viewBox="0 0 280 280" width="100%" style="max-width:300px;display:block;margin:auto" role="img" aria-label="Alertes de cette attaque par heure de la journée, UTC">{o}</svg>'
 
 
@@ -787,40 +755,47 @@ def page_alerte(d: Donnees, q: dict) -> bytes | None:
     G = sorted(g["alertes"], key=lambda x: (x["_jour"], x["_rang"]))
     sujets = lambda L: Counter(s for x in L for s in {sujet(str(z.get("variable"))) for z in x.get("facteurs") or [] if isinstance(z, dict)})
     grav, cg = gravite(a)
+    avertissement = '<p class="prudence">⚠ Comportement inconnu · Investigation requise avant toute conclusion.</p>' if a["_fam"] == "unknown" else ""
     fac = "".join(f'<li><b>{e(z.get("phrase", ""))}</b><small>variable {e(z.get("variable"))} · valeur {e(z.get("valeur"))} · habituel {e(z.get("habituel"))}</small></li>' for z in a.get("facteurs") or [] if isinstance(z, dict))
     meta = "".join(f"<div><small>{n}</small><span>{v}</span></div>" for n, v in (("Analyste", avatar(str(der.get("auteur"))) + " " + e(der.get("auteur")) if der else "Non attribuée"), ("Date (UTC)", f"{a['_t']:%Y-%m-%d %H:%M:%S}" if a["_t"] else "sans date"),
-                                                                              ("Rang du jour", str(a["_rang"])), ("Dernière décision", e(date_lisible(der.get("quand_utc"))) if der else "aucune")))
+                                                                              ("Rang du jour", str(a["_rang"])), ("Dernière décision (UTC)", e(date_lisible(der.get("quand_utc"))) if der else "aucune")))
     infos = "".join(f"<tr><td class=doux>{n}</td><td class=n>{v}</td></tr>" for n, v in (("Famille", e(nom(a["_fam"]))), ("Score", fr(nombre(a.get("score")), 3)), ("Gravité", f'<i class="car" style="background:{cg}"></i>{grav}'), ("État", n_etat),
-                                                                                ("Alertes de la même attaque", fr(len(G))), ("Événement", f'<span class="code">{e(a["event_id"])}</span>')))
+                                                                                ("Alertes du groupe", fr(len(G))), ("Événement", f'<span class="code">{e(a["event_id"])}</span>')))
     lies = "".join(f'<tr><td class="n">{x["_rang"]}</td><td class="nw">{f"{x["_t"]:%d/%m %H:%M:%S}" if x["_t"] else "sans date"}</td><td class="n">{fr(nombre(x.get("score")), 3)}</td><td>{etat_un(faites[x["event_id"]].get("decision") if x["event_id"] in faites else "attente")}</td>'
                    f'<td><a href="{e(lien_alerte(x))}">Ouvrir ↗</a></td></tr>' for x in G[:8])
     decidees = "".join(f'<p><b>{e(CHOIX.get(x.get("decision"), x.get("decision")))}</b><br>{e(x.get("motif"))}<br><small>{e(x.get("auteur"))}, {e(date_lisible(x.get("quand_utc")))} UTC</small></p>' for x in reversed(hist))
     decidees = f'<section class="bloc2"><h2>Décisions enregistrées</h2>{decidees}</section>' if decidees else ""
     corps = (f'<section class="dossier"><h2>Alerte {e(a["event_id"][:9])}</h2><div class="meta">{meta}</div><div class="ong"><span class="btn actif">{e(nom(a["_fam"]))}</span></div><div class="etiq"><span class="btn">{pastille(c_etat, n_etat)} {n_etat}</span><span class="btn"><i class="car" style="background:{cg}"></i>{grav}</span></div></section>'
-             f'<div class="detail"><div><section class="bloc2"><h2>Informations</h2><table class="nu">{infos}</table></section><section class="bloc2"><h2>Heures de l\'attaque</h2>{horloge(G)}</section>{decidees}</div>'
-             f'<div><section class="bloc2 vif"><h2>Pourquoi cette alerte ?</h2><ol class="raisons">{fac}</ol><div class="options"><span class="choisi orange">Action proposée : {e(action(a))}</span></div><p class="pourquoi">{e(a.get("pourquoi"))}</p>{formulaire(str(a["event_id"]), str(a.get("action_proposee")), CHOIX, lien_alerte(a))}</section>'
-             f'<section class="bloc2"><div class="tete"><h2>Profil de l\'attaque</h2><span class="legende"><i style="background:#f2552c"></i>Cette attaque <i style="background:#3987e5"></i>Toutes les alertes</span></div>{radar(sujets(G), sujets(d.alertes), len(G), len(d.alertes))}<p class="doux">Part des alertes qui citent chaque sujet parmi leurs 3 facteurs.</p></section>'
-             f'<section class="bloc2"><h2>Alertes de la même attaque présumée</h2><table><tr><th class="n">Rang</th><th>Date (UTC)</th><th class="n">Score</th><th>État</th><th></th></tr>{lies}</table>{f"<p class=doux>8 premières sur {len(G)}.</p>" if len(G) > 8 else ""}</section>'
+             f'<div class="detail"><div><section class="bloc2"><h2>Informations</h2><table class="nu">{infos}</table></section><section class="bloc2"><h2>Heures du groupe</h2>{horloge(G)}</section>{decidees}</div>'
+             f'<div><section class="bloc2 vif"><h2>Pourquoi cette alerte ?</h2>{avertissement}<ol class="raisons">{fac}</ol><div class="options"><span class="choisi orange">Action proposée : {e(action(a))}</span></div><p class="pourquoi">{e(a.get("pourquoi"))}</p>{formulaire(str(a["event_id"]), str(a.get("action_proposee")), CHOIX, lien_alerte(a))}</section>'
+             f'<section class="bloc2"><div class="tete"><h2>Profil du groupe</h2><span class="legende"><i style="background:#ff641f"></i>Ce groupe <i style="background:#3987e5"></i>Toutes les alertes</span></div>{radar(sujets(G), sujets(d.alertes), len(G), len(d.alertes))}<p class="doux">Part des alertes qui citent chaque sujet parmi leurs 3 facteurs.</p></section>'
+             f'<section class="bloc2"><h2>Alertes du même groupe</h2><table><tr><th class="n">Rang</th><th>Date (UTC)</th><th class="n">Score</th><th>État</th><th></th></tr>{lies}</table>{f"<p class=doux>8 premières sur {len(G)}.</p>" if len(G) > 8 else ""}</section>'
              "</div></div>")
     return gabarit("Détail de l'alerte", corps, "/alertes", [("Alertes à traiter", "/alertes")], '<a class="btn" href="/alertes">← Retour à la file</a>')
 
 
 def page_journal(d: Donnees, q: dict) -> bytes:
-    j = decisions()
-    r = rupture(j)
+    try:
+        j = decisions()
+    except JournalInvalide as exc:
+        return journal_bloque(exc)
     lib = CHOIX | CHOIX_TABLEAU
-    if r is None:
-        etat = f'<div class="bandeau">{pastille("vert", "Chaîne intacte")}<b>Chaîne intacte : {len(j)} décision(s)</b><span>Chaque ligne porte l\'empreinte SHA-256 de la précédente</span></div>'
-    else:
-        etat = f'<div class="bandeau">{pastille("rouge", "Chaîne rompue")}<b>Chaîne rompue à la ligne {r}</b><span>Le fichier a été modifié hors de la console</span></div>'
+    etat = f'<div class="bandeau">{pastille("vert", "Chaîne intacte")}<b>Chaîne intacte : {len(j)} décision(s)</b><span>Chaque ligne porte l\'empreinte SHA-256 de la précédente</span></div>'
     lignes = "".join(f'<tr><td class="nw">{e(date_lisible(x.get("quand_utc")))}</td><td class="code">{e(x.get("event_id"))}</td><td><b>{e(lib.get(x.get("decision"), x.get("decision")))}</b></td><td>{e(x.get("proposition"))}</td><td>{e(x.get("motif"))}</td>'
                      f'<td class="nw">{avatar(str(x.get("auteur")))} {e(x.get("auteur"))}</td><td class="code">{e(str(x.get("empreinte", ""))[:12])}</td></tr>' for x in reversed(j)) or '<tr><td colspan="7">Aucune décision enregistrée.</td></tr>'
-    return gabarit("Journal des décisions", f'{etat}<div class="defile"><table class="liste"><tr><th>Quand (UTC)</th><th>Objet</th><th>Décision</th><th>Proposition</th><th>Motif</th><th>Auteur</th><th>Empreinte</th></tr>{lignes}</table></div><p class="doux">On ne peut qu\'ajouter une ligne.</p>', "/journal", [])
+    return gabarit("Journal des décisions", f'{etat}<div class="defile" tabindex="0" aria-label="Historique des décisions"><table class="liste"><tr><th>Quand (UTC)</th><th>Objet</th><th>Décision</th><th>Proposition</th><th>Motif</th><th>Auteur</th><th>Empreinte</th></tr>{lignes}</table></div><p class="doux">On ne peut qu\'ajouter une ligne.</p>', "/journal", [])
 
 
 # ------------------------------------------------------------------------------------------------ serveur
 
 PAGES = {"/": accueil, "/d1": page_d1, "/d2": page_d2, "/d3": page_alertes, "/d4": page_d4, "/alertes": page_alertes, "/alerte": page_alerte, "/journal": page_journal}
+
+
+def journal_bloque(exc: JournalInvalide) -> bytes:
+    return gabarit("Journal des décisions",
+                   f'<div class="bandeau" role="alert">{pastille("rouge", "Erreur")}<b>{e(exc)}</b></div>'
+                   '<p>Décisions suspendues. Conservez le fichier et vérifiez son intégrité avant de reprendre.</p>',
+                   "/journal", [])
 
 
 class Serveur(BaseHTTPRequestHandler):
@@ -843,6 +818,12 @@ class Serveur(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:  # noqa: N802
+        try:
+            self.consulter()
+        except JournalInvalide as exc:
+            self.envoyer(journal_bloque(exc), 409)
+
+    def consulter(self) -> None:
         url, d = urlparse(self.path), self.donnees
         if url.path in PAGES:
             corps = PAGES[url.path](d, {k: v[0] for k, v in parse_qs(url.query).items()})
@@ -875,7 +856,14 @@ class Serveur(BaseHTTPRequestHandler):
         if c.get("decision") not in permis or not c.get("motif") or not c.get("auteur"):
             self.envoyer(gabarit("Décision refusée", "<h1>Décision non enregistrée</h1><p>Choisissez une décision, puis indiquez un motif et votre nom.</p>"), 400)
             return
-        enregistrer({k: c.get(k, "") for k in ("event_id", "decision", "proposition", "motif", "auteur")})
+        try:
+            enregistrer({k: c.get(k, "") for k in ("event_id", "decision", "proposition", "motif", "auteur")})
+        except JournalInvalide as exc:
+            self.envoyer(journal_bloque(exc), 409)
+            return
+        except OSError:
+            self.envoyer(journal_bloque(JournalInvalide("Écriture du journal impossible")), 503)
+            return
         r = c.get("retour", "/")
         self.aller(r if r.startswith("/") and not r.startswith("//") and "\\" not in r and r.isprintable() else "/")
 

@@ -1,15 +1,12 @@
 # Console d'administration + Grafana « Sentinelle ».
-# Depuis la racine de la soumission :
-#
-#   HK_RESULTATS=<dossier contenant predictions.csv, alertes.jsonl, qualite.json> \
-#     docker compose -f dashboard/docker-compose.yml up -d --pull never
-#   (PowerShell : $env:HK_RESULTATS="<dossier>"; docker compose -f dashboard/docker-compose.yml up -d --pull never)
-#
-#   console d'administration : http://127.0.0.1:8080
-#   Grafana                  : http://127.0.0.1:3000  (lecture sans compte ; admin / HK_GRAFANA_PASSWORD)
-#
-# Images : UNIQUEMENT celles du dossier d'images de la Phase 1 (déjà chargées, réseau coupé chez le jury).
-# Pour recharger d'autres résultats : docker compose -f dashboard/docker-compose.yml down -v, puis up.
+# Depuis HK2026_PHASE2_hallucination, dans PowerShell :
+#   $env:HK_RESULTATS = (Resolve-Path ..\resultats -ErrorAction Stop).Path
+#   $env:HK_ADMIN_PORT = "8081"
+#   docker compose -f dashboard/docker-compose.yml up -d --pull never
+# Linux : export HK_RESULTATS="$(cd ../resultats && pwd)" HK_ADMIN_PORT=8081
+# Console : http://127.0.0.1:8081 (8080 par défaut). Grafana : http://127.0.0.1:3000
+# Nouveau lot : choisir un nouveau HK_DB_VOLUME avant le démarrage (voir ../README.md).
+# Pour arrêter, utiliser down sans supprimer les volumes afin de conserver le journal.
 
 name: hk2026-sentinelle
 
@@ -70,11 +67,12 @@ services:
       - ..:/soumission:ro
       - decisions:/decisions
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${HK_ADMIN_PORT:-8080}:8080"
     deploy:
       resources:
         limits: {cpus: "0.5", memory: 1024M}
 
 volumes:
   db-data:
+    name: ${HK_DB_VOLUME:-${COMPOSE_PROJECT_NAME}_db-data}
   decisions:
