@@ -1,0 +1,37 @@
+{
+  "periode_validation": "2026-03-19 au 2026-03-22",
+  "evenements": 1186408,
+  "predictions_manquantes": 0,
+  "predictions_en_double": 0,
+  "etiquettes_non_reconnues_ecartees": 2218,
+  "map_familles_connues": 0.41501652188423244,
+  "ap_par_famille": {
+    "brute_force": 0.8170982795253513,
+    "credential_stuffing": 0.1782245596942056,
+    "web_scan": 0.9009142953317865,
+    "sqli": 0.7364041264720967,
+    "ddos": 0.18335287375958184,
+    "exfiltration": 0.08543695000030503,
+    "lateral_movement": 0.0036845684062999447
+  },
+  "rappel_campagnes_budget": 0.3225806451612903,
+  "rappel_campagnes_par_famille": {
+    "brute_force": 0.0,
+    "credential_stuffing": 0.0,
+    "web_scan": 1.0,
+    "sqli": 0.5714285714285714,
+    "ddos": 0.0,
+    "exfiltration": 0.0,
+    "lateral_movement": 0.0
+  },
+  "f1_macro": 0.5872280835112439,
+  "f1_familles": {
+    "brute_force": 0.9495872641509434,
+    "credential_stuffing": 0.24,
+    "web_scan": 0.9643683479870431,
+    "sqli": 0.8796975761618857,
+    "ddos": 0.33289165222709205,
+    "exfiltration": 0.6756756756756757,
+    "lateral_movement": 0.06837606837606838
+  }
+}

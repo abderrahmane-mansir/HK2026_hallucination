@@ -1,0 +1,28 @@
+# Documents et données de l'organisation : à ne pas diffuser
+/Dataset/
+/KIT/
+/HK2026_Phase2.pdf
+/SUJET.md
+/REGLEMENT.md
+/README.md
+
+# Résultats et fichiers produits
+/validation/
+/repetition/
+/resultats*/
+/livraison/
+/ma_soumission/
+/experiences/cache/
+*.log
+*.parquet
+decisions.jsonl
+
+# Environnements, caches, secrets
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.env
+*.pem
+*.key
+/experiences/modules/model.joblib

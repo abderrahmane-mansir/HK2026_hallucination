@@ -1,0 +1,83 @@
+{
+  "periode_validation": "2026-03-19 au 2026-03-22",
+  "periode_apprentissage": "2026-03-02 au 2026-03-18",
+  "ap_par_famille": {
+    "brute_force": 0.8876,
+    "credential_stuffing": 0.8184,
+    "web_scan": 0.9588,
+    "sqli": 0.9545,
+    "ddos": 0.8874,
+    "exfiltration": 0.8433,
+    "lateral_movement": 0.4386
+  },
+  "map_familles_connues": 0.8269,
+  "rappel_campagnes_budget": 1.0,
+  "f1_familles": {
+    "brute_force": 0.9927,
+    "credential_stuffing": 0.9829,
+    "web_scan": 0.9915,
+    "sqli": 0.9894,
+    "ddos": 0.9855,
+    "exfiltration": 0.9867,
+    "lateral_movement": 0.9935
+  },
+  "ecart_temporel_aleatoire": {
+    "temporel": 0.9497,
+    "aleatoire": 0.9735
+  },
+  "temps_train_s": 664.2,
+  "temps_predict_s": 82.8,
+  "memoire_max_mo": 6915,
+  "reproductibilite_ecart_map": 0.0,
+  "habitudes": {
+    "part_par_famille": {
+      "brute_force": 0.002987,
+      "credential_stuffing": 0.001767,
+      "ddos": 0.007009,
+      "exfiltration": 0.000236,
+      "lateral_movement": 0.000133,
+      "sqli": 0.002135,
+      "unknown": 0.000683,
+      "web_scan": 0.004758
+    },
+    "alertes_unknown_par_jour": 32.5,
+    "part_attaques": 0.019707,
+    "doublons": 0.02422,
+    "horodatages_irrecuperables": 0.00292,
+    "ip_invalides": 0.00405,
+    "octets_invalides": 0.01097
+  },
+  "seuils_decision": {
+    "D1": {
+      "reserve": {
+        "horodatages_irrecuperables": 0.002,
+        "ip_invalides": 0.002,
+        "octets_invalides": 0.005
+      },
+      "quarantaine": {
+        "horodatages_irrecuperables": 0.05,
+        "ip_invalides": 0.05,
+        "octets_invalides": 0.1
+      }
+    },
+    "D2": {
+      "map_min": 0.5,
+      "ap_famille_min": 0.7,
+      "facteur_derive_total": 3,
+      "facteur_derive_famille": 5
+    },
+    "D3": {
+      "budget_par_jour": 250,
+      "ecart_groupe_h": 3
+    },
+    "D4": {
+      "temps_predict_s": 900,
+      "temps_train_s": 2700,
+      "memoire_max_mo": 8192,
+      "reproductibilite_ecart_map": 0.02,
+      "ecart_temporel_aleatoire": 0.1,
+      "rappel_campagnes_budget": 0.9,
+      "marge_reserve": 0.9
+    }
+  }
+}

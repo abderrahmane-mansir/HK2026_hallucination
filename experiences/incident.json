@@ -1,0 +1,122 @@
+{
+ "alerte": {
+  "event_id": "e20b6219713e87d24",
+  "timestamp": "2026-03-23T23:45:52.982Z",
+  "score": 0.999984,
+  "family": "exfiltration",
+  "facteurs": [
+   {
+    "variable": "ip_octets_1h",
+    "valeur": 122538120,
+    "habituel": "35,9 ko à 1,2 Mo",
+    "phrase": "122,5 Mo envoyés vers cette adresse à ± 1 h (habituel : 35,9 ko à 1,2 Mo)"
+   },
+   {
+    "variable": "ip_sensibles_1h",
+    "valeur": 603,
+    "habituel": "0 à 21",
+    "phrase": "603 lectures de données clients, exports ou rapports depuis cette adresse à ± 1 h (habituel : 0 à 21)"
+   },
+   {
+    "variable": "rafale_concentration",
+    "valeur": 7.0642,
+    "habituel": "0,6 fois à 3,2 fois",
+    "phrase": "ce logiciel client prend 7,1 fois sa part habituelle sur cette page (habituel : 0,6 fois à 3,2 fois)"
+   }
+  ],
+  "action_proposee": "reinitialiser_compte",
+  "pourquoi": "Compte d'employé qui télécharge des données de clients de façon inhabituelle : réinitialiser le compte et couper ses sessions."
+ },
+ "evenements_envoyes": 489,
+ "controles": {
+  "feuille recalculée = feuille du serveur": true,
+  "racine de Merkle retrouvée": true,
+  "maillon de garde retrouvé": true,
+  "signature valide": true,
+  "chaîne valide": true,
+  "copies sur n1, n2, n3": true,
+  "IP absente de la réponse": true,
+  "événement modifié : preuve refusée": true,
+  "rejeu refusé": true
+ },
+ "preuve": {
+  "query": "c106745d-2813-5645-adf7-85e9594f6668",
+  "log": {
+   "log_id": "c106745d-2813-5645-adf7-85e9594f6668",
+   "decrypted": false,
+   "content": "{\"event_id\": \"e20b6219713e87d24\", \"bytes_out\": \"2147\"}",
+   "timestamp": "2026-03-23T23:45:52.982000Z",
+   "source_type": "http",
+   "source_node": "vector-web",
+   "action": "GET /API/CUSTOMERS/{ID}",
+   "status": 200,
+   "event_type": "normal",
+   "src_ip_pseudo": "7b5f76702892aac0",
+   "dst_ip_pseudo": "8a932ace2fe094c3",
+   "subject_pseudo": "dc3d466b1e34f3a4",
+   "actor_pseudo": "dc3d466b1e34f3a4"
+  },
+  "merkle_proof": {
+   "leaf_hash": "504be0bbb446f5b89551a3c825f61bb28f1dd32186773801c75821b9ebdd82e0",
+   "leaf_index": 320,
+   "siblings": [
+    {
+     "position": "right",
+     "hash": "3b3dadf8791103845be42bcecabd2783cad5e63276c76207499b5ecdbd0094fd"
+    },
+    {
+     "position": "right",
+     "hash": "7d1a8932d073a76481a6a6fb401abc60ad6426607b330f241c1ebebbdf41c519"
+    },
+    {
+     "position": "right",
+     "hash": "ef8b070786e890a5e4a70c5d0bfd96df4c56334dc12e858c9fbbbf2706327f1d"
+    },
+    {
+     "position": "right",
+     "hash": "5b8e0472da191e8e00c4b31e0471e61ba4219feb5108011d0370ed4105fa07f6"
+    },
+    {
+     "position": "right",
+     "hash": "3a4308f1ce7ca2dec69577cac0b2f9e48fbd4deb72cfaa19b1021a7f19f64c44"
+    },
+    {
+     "position": "right",
+     "hash": "1f8a7e2dd0f5acbed7166b9b3c6c72f4a46af0ea96e3fa8edd1669187160347f"
+    },
+    {
+     "position": "left",
+     "hash": "9c18543f8bb81270b3ea2f5107f610ea7bdd78e136d736289fdb4697fcc060bd"
+    },
+    {
+     "position": "right",
+     "hash": "06546df03d952a1e1b212adcd026a545d7fbed84e0d3fe06c176f65c5a57d29f"
+    },
+    {
+     "position": "left",
+     "hash": "efcada7d1bc2813e5f405ee00bb12cf29c6d5c37b54b88b1f8d89ba295272edd"
+    }
+   ],
+   "root": "70c479aff42defea8a42dd9fdb592cbd0334a0af734dd3f72bcf738958f79b50",
+   "valid": true
+  },
+  "custody": {
+   "batch_id": "084138e9-277e-4c02-bcd6-51dd0280a4be",
+   "source_module": "hk2026-sentinelle-phase2",
+   "received_at": "2026-12-15T13:02:24.944778Z",
+   "created_at": "2026-12-15T13:02:24Z",
+   "storage_nodes": [
+    "n1",
+    "n2",
+    "n3"
+   ],
+   "chain_valid": true,
+   "signature_valid": true,
+   "integrity_status": "pending",
+   "payload_hash": "06f7f511261ed48a093a670a95fc595be0f12e1b54c44809162197a08cc47c74",
+   "object_sha256": "6c1889b5182586a55702c238dd0233b9e5b53dcfd64ab80333dc864dbdd2a271",
+   "previous_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+   "current_hash": "da03548c0fdae8e206a5638808f2d09d88fc7193d9d439edfaa7ccf17f6b9edc"
+  }
+ }
+}
