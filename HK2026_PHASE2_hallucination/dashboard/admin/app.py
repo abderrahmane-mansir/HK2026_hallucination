@@ -443,7 +443,7 @@ def formulaire(objet: str, proposition: str, choix: dict, retour: str) -> str:
 
 def tableau(t: dict, journal: list[dict], retour: str) -> str:
     """Les 5 éléments, dans l'ordre du sujet : question, indicateurs, décision proposée, pourquoi, enregistrement."""
-    lignes = "".join(f"<tr><td>{e(a)}</td><td><b>{e(b)}</b></td><td><small>{e(c)}</small></td></tr>" for a, b, c in t["ind"])
+    lignes = "".join(f"<tr><td>{e(a)}</td><td><b{" class=long" if len(b) > 30 else ""}>{e(b)}</b></td><td><small>{e(c)}</small></td></tr>" for a, b, c in t["ind"])
     opts = "".join(f'<span class="{"choisi " + t["couleur"] if i == t["choix"] else ""}">{e(o)}</span>' for i, o in enumerate(t["options"]))
     prop = t["options"][t["choix"]] if t["choix"] is not None else "aucune"
     if t.get("surveiller") and t["choix"] == 1:

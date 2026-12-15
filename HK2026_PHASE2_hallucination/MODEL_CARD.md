@@ -14,7 +14,7 @@ Une seule fonction, `nettoyer`, sert à `train.py` et à `predict.py`. Règle : 
 | Tailles HTTP invalides | vector-web, legacy-syslog | 59 531 / 12 634 | unités lues (`kB`, `1,234`) ; négatif ou saturé : manquant |
 
 - **Ancien schéma (7 premiers jours)** : `client_ip`, `host` et `ua` renommés, collecteur absent noté comme tel. Les durées de `pg-audit` passent de secondes en millisecondes.
-- **Étiquettes** : orthographes unifiées, 3 614 contradictions trouvées. La campagne tranche si elle est renseignée ; 3 330 étiquettes restées ambiguës sont écartées. Les attaques oubliées par l'annotateur ne sont **pas** corrigées : voir partie 3.
+- **Étiquettes** : orthographes unifiées, 3 614 contradictions trouvées. La campagne tranche si elle est renseignée ; 3 330 étiquettes restées ambiguës sont écartées. La règle `attaques_oubliees()` de `train.py` repère les attaques probablement oubliées. Nous gardons les étiquettes d’origine. Nous excluons ces événements de l’entraînement. Le modèle ne les apprend ni comme attaques ni comme trafic légitime. Voir la partie 3.
 
 ## 1. Ce que fait le modèle
 
@@ -55,7 +55,35 @@ Apprentissage du 2 au 18 mars, mesure du 19 au 22 mars avec `KIT/valider.py` : 4
 | lateral_movement | 0,439 | 100 % | 0,994 | 0,004 / 0 % |
 | **moyenne** | **0,827** | **100 %** (30 sur 30) | **0,989** | **0,415 / 32 %** |
 
-- **Les deux plus faibles** : `lateral_movement` (0,439) et `credential_stuffing` (0,818). Nous avons relu les événements « légitimes » les mieux notés : 316 ont tout d'une attaque oubliée par l'annotateur (même adresse, même période, même geste qu'une campagne étiquetée). Sans eux la moyenne serait d'environ 0,99. C'est notre lecture, pas une mesure officielle : le chiffre à retenir est 0,827.
+**Le chiffre à retenir est la précision moyenne officielle de 0,827.**
+
+### Mesure complémentaire, étiquettes nettoyées (non officielle)
+
+Nous avons repris les mêmes prédictions du 19 au 22 mars 2026 avec `KIT/valider.py`. Le modèle et ses scores restent identiques. Seules les étiquettes retenues pour le calcul changent.
+
+Les étiquettes de validation contiennent des erreurs. Le kit recommande de les nettoyer. D’après `SUJET.md`, le jury utilise des étiquettes propres.
+
+La règle `attaques_oubliees()` de `train.py` repère les événements classés `benign` qui proviennent de l’adresse d’une campagne étiquetée pendant cette campagne. Elle repère aussi les requêtes de base de données causées par une attaque. Elle ne consulte jamais les scores du modèle. Sur 316 événements signalés, 314 portaient l’étiquette `benign` dans les données de validation. Nous avons retiré ces 314 événements du second calcul, sans les reclasser.
+
+| Famille | AP officielle | AP nettoyée (non officielle) | F1 officiel | F1 nettoyé (non officiel) |
+|---|---:|---:|---:|---:|
+| brute_force | 0,888 | 0,999 | 0,993 | 0,999 |
+| credential_stuffing | 0,818 | 0,996 | 0,983 | 0,990 |
+| web_scan | 0,959 | 1,000 | 0,992 | 1,000 |
+| sqli | 0,955 | 0,998 | 0,989 | 0,998 |
+| ddos | 0,887 | 0,992 | 0,986 | 0,992 |
+| exfiltration | 0,843 | 1,000 | 0,987 | 0,989 |
+| lateral_movement | 0,439 | 0,973 | 0,994 | 1,000 |
+| **Moyenne** | **0,827** | **0,994** | **0,989** | **0,995** |
+
+AP signifie « précision moyenne ». Les valeurs sont arrondies à trois décimales. Ainsi, 0,9998 s’affiche 1,000. Dans les deux mesures, les 250 alertes quotidiennes couvrent les 30 campagnes sur 30 (100 %).
+
+- **Les deux plus faibles** en précision moyenne officielle sont `lateral_movement` (0,439) et `credential_stuffing` (0,818). La mesure complémentaire non officielle donne respectivement 0,973 et 0,996. La moyenne non officielle atteint 0,994.
+- **Mouvement latéral.** Le modèle attribue la bonne famille aux 153 événements uniques étiquetés. Leur score minimal est de 0,989. Les alertes couvrent les 7 campagnes sur 7. Parmi les événements étiquetés `benign`, 326 atteignent au moins ce score. Le modèle en classe 324 dans une autre catégorie que le mouvement latéral. La règle en signale 290 sur les 326.
+- **Limite.** Avec seulement 153 événements, quelques erreurs suffisent à faire varier la précision moyenne. Un essai interne antérieur, avec un autre protocole et des étiquettes nettoyées, donnait 0,674 pour cette famille. Ces deux mesures sont non officielles. Le résultat du jury peut être inférieur à 0,973.
+
+### Autres essais
+
 - **Alternatives écartées.** Modèle sans attaques simulées : 0,380 de précision sur des attaques affaiblies, contre 0,977 avec (0,704 contre 0,982 sur un autre bloc de jours). Isolation Forest pour l'inconnu : 25 campagnes cachées vues sur 69, contre 51 pour notre détecteur de nouveauté.
 
 ## 4. Pas de fuite
